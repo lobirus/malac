@@ -14,8 +14,8 @@ android {
         applicationId = "io.malac.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.3.0"
+        versionCode = 13
+        versionName = "1.4.0"
     }
 
     // Release builds are signed when the environment names a keystore, as
