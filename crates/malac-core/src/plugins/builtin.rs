@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 /// The marketplace name of built-in plugins: `ponytail@malac`.
 pub const MARKETPLACE: &str = "malac";
@@ -83,7 +83,8 @@ pub fn materialize(builtin: &Builtin, dir: &Path) -> Result<PathBuf> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+        // Other tabs and processes may be reading it.
+        crate::config::write_atomic(&path, text.as_bytes())?;
     }
     Ok(root)
 }
@@ -106,6 +107,21 @@ mod tests {
         std::fs::write(root.join("extra.txt"), "x").unwrap();
         materialize(&PONYTAIL, dir.path()).unwrap();
         assert!(root.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn is_complete_while_others_write_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|threads| {
+            for _ in 0..16 {
+                threads.spawn(|| {
+                    let root = materialize(&DESIGN, dir.path()).unwrap();
+                    for (path, text) in DESIGN.files {
+                        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), *text);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

@@ -813,6 +813,14 @@ pub fn validate_user_table(user: &toml::Table) -> Result<Config> {
         .context("invalid configuration")
 }
 
+/// Replaces a file in one step, so readers see the old text or the new, also
+/// while several processes write it.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_file_name(format!(".{}.tmp", uuid::Uuid::now_v7()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
+}
+
 pub fn write_private(path: &Path, contents: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

@@ -20,6 +20,8 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::config;
+
 pub const INDEX_FILE: &str = "index.md";
 const CACHE_FILE: &str = "index.cache.json";
 const CACHE_VERSION: u32 = 1;
@@ -207,8 +209,8 @@ impl Index {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
         ensure_gitignore(&dir)?;
-        write_atomic(&self.cache_path(), &serde_json::to_vec(&cache)?)?;
-        write_atomic(&self.path(), text.as_bytes())?;
+        config::write_atomic(&self.cache_path(), &serde_json::to_vec(&cache)?)?;
+        config::write_atomic(&self.path(), text.as_bytes())?;
         Ok(Refreshed {
             files: count,
             parsed,
@@ -338,7 +340,7 @@ impl Index {
         let note = note.replace('\n', " ");
         notes.push(format!("- {}: {note}", Utc::now().format("%Y-%m-%d")));
         let text = format!("{}\n{NOTES}\n\n{}\n", head.trim_end(), notes.join("\n"));
-        write_atomic(&self.path(), text.as_bytes())
+        config::write_atomic(&self.path(), text.as_bytes())
     }
 }
 
@@ -390,16 +392,6 @@ fn filter_paths(body: &str, prefix: &str) -> String {
     } else {
         out.join("\n")
     }
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
 }
 
 fn ensure_gitignore(dir: &Path) -> Result<()> {
