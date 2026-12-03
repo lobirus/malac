@@ -357,7 +357,7 @@ const KEYS: &[(&str, &str)] = &[
     ("F4  Ctrl-P", "pick a model"),
     ("F5  Shift-Tab", "cycle the mode: ask, edits, autopilot"),
     ("F6", "tab menu"),
-    ("F7", "open a saved session"),
+    ("F7", "open a saved conversation"),
     ("F8  Esc  Ctrl-C", "stop the running turn and its subagents"),
     (
         "Esc",
