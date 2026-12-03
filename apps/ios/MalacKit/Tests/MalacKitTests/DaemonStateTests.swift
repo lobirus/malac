@@ -114,6 +114,45 @@ final class DaemonStateTests: XCTestCase {
         XCTAssertEqual(state.generation, generation + 1)
     }
 
+    func testAChangedHistoryIsLoadedAgain() throws {
+        var (state, _) = Fixtures.replay(try Fixtures.received().filter { if case .event = $0 { return true }; return false })
+        XCTAssertTrue(state.sawWhole(Fixtures.second, saved: []))
+        let before = (main: state.generation(of: Fixtures.main), second: state.generation(of: Fixtures.second))
+        let json = #"{"type":"event","tab":"t","envelope":{"agent":"\#(Fixtures.second)","seq":9999,"at":"2026-12-03T10:00:00Z","type":"history_changed"}}"#
+        state.apply(try ServerMessage.decode(Data(json.utf8)))
+        XCTAssertEqual(state.generation(of: Fixtures.second), before.second + 1)
+        XCTAssertEqual(state.generation(of: Fixtures.main), before.main)
+        XCTAssertFalse(state.sawWhole(Fixtures.second, saved: []), "its log is of the conversation before")
+    }
+
+    func testTabsAreGroupedByFolder() throws {
+        let json = #"""
+        {"id":"w","name":"shop","tabs":[
+            {"id":"t1","cwd":"/src/api"},{"id":"t2","cwd":"/src/web"},{"id":"t3","cwd":"/src/api"}]}
+        """#
+        let groups = try JSONDecoder.malac().decode(WorkspaceView.self, from: Data(json.utf8)).groups
+        XCTAssertEqual(groups.map(\.name), ["api", "web"])
+        XCTAssertEqual(groups.map { $0.tabs.map(\.id) }, [["t1", "t3"], ["t2"]])
+    }
+
+    func testTheModelOfANewAgent() throws {
+        var state = DaemonState()
+        state.apply(.snapshot(try Fixtures.decode(Snapshot.self, "rest/snapshot.json")))
+        let tab = try XCTUnwrap(state.workspace?.tabs.first)
+        XCTAssertEqual(state.newAgentModel(in: tab), "lora/fast", "the default, also from an older daemon")
+
+        func update(_ fields: String) throws {
+            let json = #"{"type":"workspace_updated","workspace":{"id":"\#(Fixtures.workspace)","name":"default",\#(fields)}}"#
+            state.apply(try ServerMessage.decode(Data(json.utf8)))
+        }
+        try update(#""model":"lora/smart""#)
+        XCTAssertEqual(state.newAgentModel(in: tab), "lora/smart", "the session's")
+        try update(#""model":"lora/smart","folders":[{"path":"\#(tab.cwd)","name":"demo","tabs":1,"active_tab":null,"model":"lora/default"}]"#)
+        XCTAssertEqual(state.newAgentModel(in: tab), "lora/default", "the folder's")
+        state.apply(.workspaceOpened(clientRef: nil, try XCTUnwrap(state.workspace)))
+        XCTAssertEqual(state.newAgentModel(in: tab), "lora/default", "opening a session keeps what its summary said")
+    }
+
     func testModeForEveryTabOfAnotherWorkspaceIsIgnored() throws {
         var state = DaemonState()
         state.apply(.snapshot(try Fixtures.decode(Snapshot.self, "rest/snapshot.json")))

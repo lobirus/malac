@@ -13,7 +13,7 @@ struct RootView: View {
             } else {
                 TabView(selection: $app.tab) {
                     WorkspacesTab()
-                        .tabItem { Label("Workspaces", systemImage: "square.stack.3d.up") }
+                        .tabItem { Label("Sessions", systemImage: "square.stack.3d.up") }
                         .tag(AppModel.Tab.workspaces)
                     ApprovalsTab()
                         .tabItem { Label("Approvals", systemImage: "checkmark.shield") }

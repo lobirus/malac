@@ -4,6 +4,7 @@ import SwiftUI
 struct TranscriptRow: View {
     let item: TranscriptItem
     let session: DaemonSession
+    let agentId: String
     let cwd: String?
 
     var body: some View {
@@ -25,6 +26,8 @@ struct TranscriptRow: View {
             Disclosure(title: "Recalled memories", icon: "bookmark") {
                 Text(text).font(.callout).foregroundStyle(Palette.text2)
             }
+        case let .stopped(_, entry, kept):
+            StoppedMarker(session: session, agentId: agentId, entry: entry, kept: kept)
         case .tool(let call):
             if let shared = call.shared {
                 SharedFilesCard(shared: shared, session: session)
@@ -199,6 +202,33 @@ private struct PlanCard: View {
         .padding(10)
         .card(Palette.surface)
         .opacity(plan.superseded ? 0.7 : 1)
+    }
+}
+
+/// Where the user stopped a response, with a way to remove it from the model's context or put it back.
+private struct StoppedMarker: View {
+    let session: DaemonSession
+    let agentId: String
+    let entry: Int?
+    let kept: Bool
+    @State private var changing = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(kept ? "Stopped · kept in context" : "Stopped · removed from context")
+                .foregroundStyle(Palette.text3)
+            Button(kept ? "Remove" : "Put back") {
+                changing = true
+                Task {
+                    await session.keepStopped(!kept, agent: agentId, entry: entry)
+                    changing = false
+                }
+            }
+            .buttonStyle(.borderless)
+            .tint(Palette.text2)
+            .disabled(changing || !session.isOnline || session.state.isWorking(agentId))
+        }
+        .font(.caption)
     }
 }
 

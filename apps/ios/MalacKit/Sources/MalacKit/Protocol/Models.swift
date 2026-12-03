@@ -131,15 +131,22 @@ public struct WorkspaceSummary: Identifiable, Hashable, Sendable, Decodable {
     public var activeTab: String?
     /// Agents of this workspace working right now.
     public var running: Int
+    /// The folders its tabs are open on; empty from older daemons.
+    public var folders: [FolderView]
+    /// The model of its new agents, when the user set one.
+    public var model: String?
     public var created: Date?
     public var updated: Date?
 
-    public init(id: String, name: String, tabs: Int, activeTab: String?, running: Int, created: Date?, updated: Date?) {
+    public init(id: String, name: String, tabs: Int, activeTab: String?, running: Int, folders: [FolderView] = [], model: String? = nil,
+                created: Date?, updated: Date?) {
         self.id = id
         self.name = name
         self.tabs = tabs
         self.activeTab = activeTab
         self.running = running
+        self.folders = folders
+        self.model = model
         self.created = created
         self.updated = updated
     }
@@ -152,13 +159,30 @@ public struct WorkspaceSummary: Identifiable, Hashable, Sendable, Decodable {
             tabs: c.value("tabs", default: 0),
             activeTab: c.optional("active_tab"),
             running: c.value("running", default: 0),
+            folders: c.value("folders", default: []),
+            model: c.optional("model"),
             created: c.optional("created"),
             updated: c.optional("updated")
         )
     }
 }
 
-/// A workspace with its tabs: what a connection has open.
+/// A folder of a workspace, with the model of its new agents when the user set one.
+public struct FolderView: Hashable, Sendable, Decodable {
+    public var path: String
+    public var model: String?
+}
+
+/// The tabs open on one folder: what the user calls a workspace.
+public struct TabGroup: Identifiable, Hashable, Sendable {
+    public var path: String
+    public var tabs: [WorkspaceTab]
+
+    public var id: String { path }
+    public var name: String { Format.baseName(path) }
+}
+
+/// A workspace with its tabs: what a connection has open, and the user calls a session.
 public struct WorkspaceView: Identifiable, Hashable, Sendable, Decodable {
     public var id: String
     public var name: String
@@ -175,6 +199,19 @@ public struct WorkspaceView: Identifiable, Hashable, Sendable, Decodable {
         created = c.optional("created")
         updated = c.optional("updated")
         tabs = c.value("tabs", default: [])
+    }
+
+    /// The tabs by folder, in the order the folders were opened.
+    public var groups: [TabGroup] {
+        var groups: [TabGroup] = []
+        for tab in tabs {
+            if let index = groups.firstIndex(where: { $0.path == tab.cwd }) {
+                groups[index].tabs.append(tab)
+            } else {
+                groups.append(TabGroup(path: tab.cwd, tabs: [tab]))
+            }
+        }
+        return groups
     }
 
     public var summary: WorkspaceSummary {
@@ -420,9 +457,35 @@ public struct SessionTranscript: Sendable, Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.fields()
         history = c.value("history", default: [])
+        let entries: [Int] = c.value("entries", default: [])
+        for (index, entry) in zip(history.indices, entries) { history[index].entry = entry }
         usage = c.optional("usage")
         decisions = c.value("decisions", default: [])
     }
+}
+
+/// The places a conversation can go back to, from `GET /api/sessions/{id}/tree`.
+public struct ConversationTree: Sendable, Decodable {
+    /// On every branch, oldest first.
+    public var points: [ConversationPoint]
+
+    /// The prompts of the branch in use.
+    public var rewindPoints: [ConversationPoint] { points.filter { $0.current && $0.kind == .prompt } }
+
+    /// The points of the branch in use that have something before them to copy.
+    public var forkPoints: [ConversationPoint] { points.filter { $0.current && $0.after != nil } }
+}
+
+public struct ConversationPoint: Identifiable, Hashable, Sendable, Decodable {
+    public var entry: Int
+    public var kind: PointKind
+    public var text: String
+    /// The entry to continue after: the one before a prompt, else the point itself. Nil is the start.
+    public var after: Int?
+    /// On the branch in use.
+    public var current: Bool
+
+    public var id: Int { entry }
 }
 
 /// A tool call that waited for approval, and the user's answer.

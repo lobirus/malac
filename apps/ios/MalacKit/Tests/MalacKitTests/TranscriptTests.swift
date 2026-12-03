@@ -63,11 +63,57 @@ final class TranscriptTests: XCTestCase {
 
     func testAgentsCreatedWhileConnectedNeedNoHistory() throws {
         let state = try liveState()
-        XCTAssertTrue(state.sawCreation(of: Fixtures.reader))
-        XCTAssertTrue(state.sawCreation(of: Fixtures.second))
+        XCTAssertTrue(state.sawWhole(Fixtures.reader, saved: []))
+        XCTAssertTrue(state.sawWhole(Fixtures.second, saved: [Message(role: .assistant, content: [.text("Done")])]))
         var restored = DaemonState()
         restored.apply(.snapshot(try Fixtures.decode(Snapshot.self, "rest/snapshot.json")))
-        XCTAssertFalse(restored.sawCreation(of: Fixtures.main), "known from the snapshot only")
+        XCTAssertFalse(restored.sawWhole(Fixtures.main, saved: []), "known from the snapshot only")
+    }
+
+    func testAForkNeedsTheHistoryItCopied() {
+        let at = Date()
+        let id = String(format: "%012lx", Int(at.timeIntervalSince1970 * 1000)) + "-7000"
+        var state = DaemonState()
+        func apply(_ seq: Int, _ event: AgentEvent) {
+            state.apply(.event(tab: "t", workspace: "w", envelope: Envelope(agent: id, seq: seq, at: at, event: event)))
+        }
+        let copied = [
+            Message(role: .user, content: [.text("one")], entry: 0),
+            Message(role: .assistant, content: [.text("1")], entry: 1),
+        ]
+        let next = Message(role: .assistant, content: [.text("2")], entry: 3)
+        apply(1, .agentStarted(label: "main", parent: nil, model: "lora/fast", cwd: "/src"))
+        XCTAssertTrue(state.sawWhole(id, saved: []), "a new agent")
+        XCTAssertFalse(state.sawWhole(id, saved: copied))
+        apply(2, .userMessage(text: "two"))
+        apply(3, .assistantMessage(next))
+        XCTAssertFalse(state.sawWhole(id, saved: copied + [next]))
+        XCTAssertTrue(state.sawWhole(id, saved: [next]), "every saved answer is in the log")
+    }
+
+    func testStoppedResponsesSayWhetherTheyAreKept() throws {
+        func stops(_ items: [TranscriptItem]) -> [TranscriptItem] {
+            items.filter { if case .stopped = $0 { return true }; return false }
+        }
+        let json = #"""
+        {"meta":{"id":"a"},"history":[
+            {"role":"user","content":[{"type":"text","text":"explain"}]},
+            {"role":"assistant","content":[{"type":"text","text":"It is"}],"stopped":false},
+            {"role":"user","content":[{"type":"text","text":"shorter"}]},
+            {"role":"assistant","content":[{"type":"text","text":"A demo."}]}],
+         "entries":[0,1,4,5]}
+        """#
+        let saved = try JSONDecoder.malac().decode(SessionTranscript.self, from: Data(json.utf8))
+        XCTAssertEqual(saved.history.map(\.entry), [0, 1, 4, 5])
+        let items = Transcript(history: saved.history, log: [], after: 0, pending: [], children: []).items
+        XCTAssertEqual(stops(items), [.stopped(id: items[2].id, entry: 1, kept: false)], "right after the response")
+
+        var transcript = Transcript()
+        let event = #"{"agent":"a","seq":7,"at":"2026-12-03T10:00:00Z","type":"assistant_message","message":{"role":"assistant","content":[{"type":"text","text":"It is"}],"stopped":true},"entry":7}"#
+        transcript.apply(Envelope(agent: "a", seq: 6, at: Date(), event: .textDelta("It is")))
+        transcript.apply(try JSONDecoder.malac().decode(Envelope.self, from: Data(event.utf8)))
+        XCTAssertNil(transcript.draft)
+        XCTAssertEqual(stops(transcript.items), [.stopped(id: transcript.items[1].id, entry: 7, kept: true)])
     }
 
     func testCancelledTurn() throws {

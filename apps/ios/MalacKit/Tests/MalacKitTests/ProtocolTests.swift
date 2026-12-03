@@ -144,6 +144,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try json(.snapshot(workspace: "w1")) as NSDictionary, ["type": "snapshot", "workspace": "w1"])
         XCTAssertEqual(try json(.mode(.autopilot, tab: "t1")) as NSDictionary, ["type": "mode", "mode": "autopilot", "tab": "t1"])
         XCTAssertEqual(try json(.jobOutput(job: "19959044", tail: 400)) as NSDictionary, ["type": "job_output", "job": "19959044", "tail": 400])
+        XCTAssertEqual(try json(.rewind(agent: "a1", entry: nil)) as NSDictionary, ["type": "rewind", "agent": "a1", "entry": NSNull()])
+        XCTAssertEqual(try json(.fork(agent: "a1", entry: 3)) as NSDictionary, ["type": "fork", "agent": "a1", "entry": 3])
+        XCTAssertEqual(try json(.keepStopped(agent: "a1", entry: 3, keep: false)) as NSDictionary,
+                       ["type": "keep_stopped", "agent": "a1", "entry": 3, "keep": false])
+    }
+
+    func testTheTreeListsWhereToRewindAndFork() throws {
+        let json = #"""
+        {"points":[
+            {"entry":0,"kind":"prompt","text":"one","after":null,"parent":null,"current":true},
+            {"entry":1,"kind":"answer","text":"1","after":1,"parent":0,"current":true},
+            {"entry":2,"kind":"prompt","text":"two","after":1,"parent":1,"current":false},
+            {"entry":3,"kind":"stopped","text":"","after":3,"parent":2,"current":false},
+            {"entry":4,"kind":"prompt","text":"deux","after":1,"parent":1,"current":true},
+            {"entry":5,"kind":"merge","text":"2","after":5,"parent":4,"current":true}]}
+        """#
+        let tree = try JSONDecoder.malac().decode(ConversationTree.self, from: Data(json.utf8))
+        XCTAssertEqual(tree.points[3].kind, .stopped)
+        XCTAssertEqual(tree.rewindPoints.map(\.text), ["one", "deux"])
+        XCTAssertEqual(tree.forkPoints.map(\.entry), [1, 4, 5], "nothing to copy before the first prompt")
     }
 
     func testRecordedCommandsMatchTheEncoder() throws {

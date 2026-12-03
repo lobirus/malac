@@ -112,6 +112,11 @@ public struct DaemonAPI: Sendable {
         try await get("api/sessions/\(agent)")
     }
 
+    /// Where a conversation can go back to.
+    public func tree(_ agent: String) async throws -> ConversationTree {
+        try await get("api/sessions/\(agent)/tree")
+    }
+
     public func sessions(limit: Int = 50) async throws -> [SessionSummary] {
         struct List: Decodable { var sessions: [SessionSummary] }
         let list: List = try await get("api/sessions", query: [URLQueryItem(name: "limit", value: String(limit))])

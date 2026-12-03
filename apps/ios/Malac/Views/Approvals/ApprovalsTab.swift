@@ -1,7 +1,7 @@
 import MalacKit
 import SwiftUI
 
-/// Every pending approval of the selected daemon, across workspaces. A request
+/// Every pending approval of the selected daemon, across sessions. A request
 /// leaves the list as soon as any client answers it.
 struct ApprovalsTab: View {
     @State private var path: [Route] = []
@@ -42,7 +42,7 @@ private struct ApprovalList: View {
         .overlay {
             if state.isLoaded, state.pending.isEmpty {
                 ContentUnavailableView("Nothing to approve", systemImage: "checkmark.shield",
-                                       description: Text("Requests from every workspace show up here."))
+                                       description: Text("Requests from every session show up here."))
             }
         }
     }
@@ -75,7 +75,7 @@ private struct ApprovalRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens the agent's transcript")
+            .accessibilityHint("Opens the agent's conversation")
             ApprovalBar(session: session, requestId: request.id)
         }
         .padding(.vertical, 4)

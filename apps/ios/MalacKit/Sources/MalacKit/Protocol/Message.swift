@@ -4,16 +4,23 @@ import Foundation
 public struct Message: Hashable, Sendable, Decodable {
     public var role: Role
     public var content: [Block]
+    /// Set on a response the user stopped: whether it stays in the model's context.
+    public var stopped: Bool?
+    /// Its place in the transcript, which is sent next to the message; nil from older daemons.
+    public var entry: Int?
 
-    public init(role: Role, content: [Block]) {
+    public init(role: Role, content: [Block], stopped: Bool? = nil, entry: Int? = nil) {
         self.role = role
         self.content = content
+        self.stopped = stopped
+        self.entry = entry
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.fields()
         role = c.value("role", default: .assistant)
         content = c.value("content", default: [])
+        stopped = c.optional("stopped")
     }
 }
 

@@ -34,6 +34,9 @@ public enum AgentEvent: Hashable, Sendable {
     case todos([Todo])
     case usage(turn: Usage, total: Usage, contextTokens: Int)
     case compacted(summary: String)
+    /// The conversation continues from another point, or a stopped response was
+    /// removed or put back: its history is loaded again.
+    case historyChanged
     case notice(level: Level, message: String)
     case turnFinished(status: TurnStatus, text: String)
     case agentFinished(status: TurnStatus, report: String)
@@ -68,7 +71,9 @@ extension Envelope: Decodable {
         case "tool_call_streaming":
             event = .toolCallStreaming(tool: c.value("tool", default: ""))
         case "assistant_message":
-            event = .assistantMessage(try c.value("message"))
+            var message: Message = try c.value("message")
+            message.entry = c.optional("entry")
+            event = .assistantMessage(message)
         case "tool_started":
             event = .toolStarted(
                 callId: c.value("call_id", default: ""),
@@ -109,6 +114,8 @@ extension Envelope: Decodable {
             )
         case "compacted":
             event = .compacted(summary: c.value("summary", default: ""))
+        case "history_changed":
+            event = .historyChanged
         case "notice":
             event = .notice(level: c.value("level", default: .info), message: c.value("message", default: ""))
         case "turn_finished":

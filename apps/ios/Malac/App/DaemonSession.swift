@@ -24,6 +24,8 @@ final class DaemonSession {
     private(set) var revision = 0
     private(set) var status = DaemonConnection.Status.stopped
     var notice: Notice?
+    /// Prompts gone back to, by agent, for its composer to take.
+    var drafts: [String: String] = [:]
     /// Requests this app answered and is waiting to hear back about.
     private(set) var answering: Set<String> = []
 
@@ -198,6 +200,31 @@ final class DaemonSession {
         connection.send(.cancel(agent: agent))
     }
 
+    /// Continues the conversation from `point`, on a new branch.
+    func rewind(_ agent: String, to point: ConversationPoint) async throws {
+        _ = try await connection.request(.rewind(agent: agent, entry: point.after))
+        if point.kind == .prompt { drafts[agent] = point.text }
+    }
+
+    /// Copies the conversation up to `point` into a new tab. Returns the copy.
+    func fork(_ agent: String, at point: ConversationPoint) async throws -> String {
+        guard let entry = point.after,
+              case .ack(let ack) = try await connection.request(.fork(agent: agent, entry: entry)),
+              let copy = ack.agent else { throw DaemonError.invalidResponse }
+        publish()
+        if point.kind == .prompt { drafts[copy] = point.text }
+        return copy
+    }
+
+    /// Keeps a response the user stopped in the model's context, or removes it.
+    func keepStopped(_ keep: Bool, agent: String, entry: Int?) async {
+        do {
+            _ = try await connection.request(.keepStopped(agent: agent, entry: entry, keep: keep))
+        } catch {
+            notice = Notice(level: .error, text: error.localizedDescription)
+        }
+    }
+
     func setMode(_ mode: Mode, tab: String) {
         connection.send(.mode(mode, tab: tab))
     }
@@ -210,7 +237,7 @@ final class DaemonSession {
         connection.send(.keepAwake(mode))
     }
 
-    /// Shows another workspace; unlike `workspace_open` this leaves the daemon's last used one alone.
+    /// Shows another session; unlike `workspace_open` this leaves the daemon's last used one alone.
     func open(workspace id: String) {
         browsing = id
         guard state.workspace?.id != id else { return }

@@ -25,7 +25,7 @@ struct Composer: View {
     private static let maxImages = 6
 
     var body: some View {
-        let running = agent.map { session.state.phase(of: $0) == .running || session.state.phase(of: $0) == .awaitingApproval } ?? false
+        let running = agent.map { session.state.isWorking($0.id) } ?? false
         VStack(spacing: 8) {
             if !images.isEmpty {
                 ScrollView(.horizontal) {
@@ -81,6 +81,11 @@ struct Composer: View {
         .overlay(alignment: .top) { Divider() }
         .onChange(of: picked) { _, items in
             Task { await load(items) }
+        }
+        .onChange(of: agent.flatMap { session.drafts[$0.id] }, initial: true) { _, draft in
+            guard let agent, let draft else { return }
+            session.drafts[agent.id] = nil
+            if text.isEmpty { text = draft }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { dictation.finish() }
@@ -147,7 +152,7 @@ struct Composer: View {
     @ViewBuilder
     private var modelMenu: some View {
         if !models.isEmpty {
-            let current = agent?.model ?? newModel ?? tab?.options?.model ?? session.state.defaultModel ?? ""
+            let current = agent?.model ?? newModel ?? session.state.newAgentModel(in: tab) ?? ""
             Menu {
                 // A section per provider, so models of another gateway are easy to find.
                 Picker("Model", selection: Binding(get: { current }, set: { model in

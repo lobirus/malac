@@ -38,7 +38,7 @@ struct SubagentCard: View {
             }
             if let id = call.child {
                 NavigationLink(value: Route.agent(id)) {
-                    Label("Open transcript", systemImage: "chevron.right")
+                    Label("Open conversation", systemImage: "chevron.right")
                         .labelStyle(TrailingIcon())
                         .font(.footnote.weight(.medium))
                 }

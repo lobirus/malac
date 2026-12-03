@@ -38,6 +38,12 @@ public enum Command: Hashable, Sendable {
     case mode(Mode, tab: String?)
     case model(agent: String, model: String)
     case compact(agent: String)
+    /// Continues the conversation after `entry` (nil: from its start), on a new branch.
+    case rewind(agent: String, entry: Int?)
+    /// Copies the conversation up to `entry` into a new tab on the same folder.
+    case fork(agent: String, entry: Int)
+    /// Whether a response the user stopped stays in the model's context.
+    case keepStopped(agent: String, entry: Int?, keep: Bool)
     /// The snapshot again; with a workspace, switches the connection to it.
     case snapshot(workspace: String?)
     case workspaceList
@@ -62,6 +68,9 @@ public enum Command: Hashable, Sendable {
         case .mode: "mode"
         case .model: "model"
         case .compact: "compact"
+        case .rewind: "rewind"
+        case .fork: "fork"
+        case .keepStopped: "keep_stopped"
         case .snapshot: "snapshot"
         case .workspaceList: "workspace_list"
         case .tabActivate: "tab_activate"
@@ -108,6 +117,16 @@ private struct Request: Encodable {
             try c.put(agent, "agent")
         case let .cancel(agent), let .compact(agent):
             try c.put(agent, "agent")
+        case let .rewind(agent, entry):
+            try c.put(agent, "agent")
+            try c.put(entry, "entry")
+        case let .fork(agent, entry):
+            try c.put(agent, "agent")
+            try c.put(entry, "entry")
+        case let .keepStopped(agent, entry, keep):
+            try c.put(agent, "agent")
+            try c.put(ifPresent: entry, "entry")
+            try c.put(keep, "keep")
         case let .approve(requestId, decision):
             try c.put(requestId, "request_id")
             try c.put(decision, "decision")

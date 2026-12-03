@@ -64,8 +64,9 @@ public struct DaemonState: Sendable {
     public private(set) var tabs: [String: TabRef] = [:]
     public private(set) var logs: [String: [LogEntry]] = [:]
     public private(set) var lastSeq = -1
-    /// Increases with every snapshot; transcripts reload their history when it changes.
+    /// Increases with every snapshot.
     public private(set) var generation = 0
+    private var historyChanges: [String: Int] = [:]
 
     public init() {}
 
@@ -81,18 +82,41 @@ public struct DaemonState: Sendable {
 
     public func pending(for agent: String) -> [PendingApproval] { pending.filter { $0.agent == agent } }
 
+    /// Increases with every snapshot and whenever the agent's history changed;
+    /// its transcript reloads the history then.
+    public func generation(of agent: String) -> Int { generation + historyChanges[agent, default: 0] }
+
     /// Whether this connection saw the agent being created, so its log holds
-    /// the whole conversation and there is no saved history to fetch. A
-    /// resumed session starts again too; its UUIDv7 id says it is older.
-    public func sawCreation(of agent: String) -> Bool {
+    /// the whole conversation and the `saved` history is not needed. A resumed
+    /// session starts again too; its UUIDv7 id says it is older. A fork is new,
+    /// but has answers from before its log.
+    public func sawWhole(_ agent: String, saved: [Message]) -> Bool {
         guard case .event(let first)? = logs[agent]?.first, case .agentStarted = first.event,
-              let millis = Int(agent.replacingOccurrences(of: "-", with: "").prefix(12), radix: 16) else { return false }
-        return abs(first.at.timeIntervalSince1970 - Double(millis) / 1000) < 5
+              let millis = Int(agent.replacingOccurrences(of: "-", with: "").prefix(12), radix: 16),
+              abs(first.at.timeIntervalSince1970 - Double(millis) / 1000) < 5 else { return false }
+        let firstSeen = log(agent).lazy.compactMap { entry -> Int? in
+            guard case .event(let envelope) = entry, case .assistantMessage(let message) = envelope.event else { return nil }
+            return message.entry
+        }.first ?? .max
+        return !saved.contains { $0.role == .assistant && ($0.entry ?? .max) < firstSeen }
+    }
+
+    /// The model a new agent in `tab` gets unless the user picks one: the tab's, its folder's, its session's or the default.
+    public func newAgentModel(in tab: WorkspaceTab?) -> String? {
+        let summary = workspaces.first { $0.id == workspace?.id }
+        let folder = summary?.folders.first { $0.path == tab?.cwd }
+        return tab?.options?.model ?? folder?.model ?? summary?.model ?? defaultModel
     }
 
     public func phase(of agent: AgentState) -> Phase {
         if pending.contains(where: { $0.agent == agent.id }) { return .awaitingApproval }
         return agent.live ? Phase(agent.status) : .idle
+    }
+
+    /// Whether the agent is in the middle of a turn.
+    public func isWorking(_ agent: String) -> Bool {
+        guard let agent = agents[agent] else { return false }
+        return [.running, .awaitingApproval].contains(phase(of: agent))
     }
 
     /// The top-level agents of `tab`, in order.
@@ -139,7 +163,7 @@ public struct DaemonState: Sendable {
         return summary.running > 0 ? .running : .idle
     }
 
-    /// "tab · workspace" for an approval, as far as it is known.
+    /// "tab · session" for an approval, as far as it is known.
     public func place(of approval: PendingApproval) -> String {
         let ref = approval.tab.flatMap { tabs[$0] }
         let workspaceName = ref?.workspace.flatMap { id in workspaces.first { $0.id == id }?.name }
@@ -291,7 +315,12 @@ public struct DaemonState: Sendable {
         for id in agents.keys { agents[id]?.live = false }
         guard let view else { return }
         for tab in view.tabs { applyTab(tab, workspace: view.id) }
-        upsert(view.summary)
+        var summary = view.summary
+        if let known = workspaces.first(where: { $0.id == view.id }) {
+            summary.folders = known.folders
+            summary.model = known.model
+        }
+        upsert(summary)
     }
 
     private mutating func upsert(_ summary: WorkspaceSummary) {
@@ -362,6 +391,10 @@ public struct DaemonState: Sendable {
                 if agent.tab == nil { agent.tab = agents[parent]?.tab }
                 record(.childStarted(seq: envelope.seq, child: agent.id, label: label, at: envelope.at), for: parent)
             }
+        }
+        if case .historyChanged = envelope.event {
+            logs[agent.id] = nil
+            historyChanges[agent.id, default: 0] += 1
         }
         record(.event(envelope), for: agent.id)
         track(&agent, envelope)

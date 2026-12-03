@@ -23,8 +23,6 @@ final class TranscriptModel {
     @ObservationIgnored private var sentImages: [(text: String, images: [ImageBlock])] = []
     @ObservationIgnored private var building: Task<Void, Never>?
     @ObservationIgnored private var built: Inputs?
-    /// A snapshot cleared the logs and the history is being fetched again; keep showing the last build.
-    @ObservationIgnored private var fetching = false
 
     /// What a transcript depends on besides its history; merged deltas change the last entry's seq.
     private struct Inputs: Equatable {
@@ -41,37 +39,38 @@ final class TranscriptModel {
         self.agent = agent
     }
 
-    /// Fetches the saved history; again after every snapshot, which clears the event logs.
+    /// Fetches the saved history; again after every snapshot and whenever the
+    /// history changed, which clear the event log.
     func load() async {
-        let generation = session.state.generation
+        let generation = session.state.generation(of: agent)
         guard generation != loadedGeneration else { return }
-        loadedGeneration = generation
-        var saved: [Message] = []
-        var answers: [DecisionRecord] = []
-        var open: [PendingApproval] = []
-        var cutoff = -1
+        var cutoff = session.state.lastSeq
+        var open = session.state.pending(for: agent)
+        let sent = sentImages.count
+        var saved: SessionTranscript?
         var failure: String?
-        if !session.state.sawCreation(of: agent) {
-            cutoff = session.state.lastSeq
-            open = session.state.pending(for: agent)
-            fetching = true
-            defer { fetching = false }
-            do {
-                let transcript = try await session.api.transcript(agent)
-                saved = transcript.history
-                answers = transcript.decisions
-            } catch DaemonError.http(404, _) {
-                // A brand-new agent has no saved transcript yet.
-            } catch {
-                failure = error.localizedDescription
-            }
+        do {
+            saved = try await session.api.transcript(agent)
+        } catch DaemonError.http(404, _) {
+            // A brand-new agent has no saved transcript yet.
+        } catch {
+            failure = error.localizedDescription
         }
-        history = saved
-        decisions = answers
+        guard !Task.isCancelled else { return }
+        if session.state.sawWhole(agent, saved: saved?.history ?? []) {
+            saved = nil
+            failure = nil
+            open = []
+            cutoff = -1
+        } else {
+            sentImages.removeFirst(sent)
+        }
+        history = saved?.history ?? []
+        decisions = saved?.decisions ?? []
         openAtCutoff = open
         self.cutoff = cutoff
         error = failure
-        built = nil
+        loadedGeneration = generation
         loading = false
         rebuild()
     }
@@ -83,8 +82,9 @@ final class TranscriptModel {
     }
 
     func rebuild() {
-        guard !loading, !fetching else { return }
         let state = session.state
+        // Until the history is fetched again, keep showing the last build.
+        guard loadedGeneration == state.generation(of: agent) else { return }
         let history = history
         let decisions = decisions
         let openAtCutoff = openAtCutoff

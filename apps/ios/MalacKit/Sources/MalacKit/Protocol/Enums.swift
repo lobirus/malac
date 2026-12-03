@@ -71,6 +71,11 @@ public enum TodoStatus: String, LenientEnum {
     public static let fallback = TodoStatus.pending
 }
 
+public enum PointKind: String, LenientEnum {
+    case prompt, answer, stopped, compaction
+    public static let fallback = PointKind.answer
+}
+
 public enum Role: String, LenientEnum {
     case user, assistant
     public static let fallback = Role.assistant

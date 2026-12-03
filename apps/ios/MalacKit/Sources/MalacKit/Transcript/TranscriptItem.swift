@@ -7,6 +7,8 @@ public enum TranscriptItem: Identifiable, Hashable, Sendable {
     case thinking(id: String, text: String)
     /// Memories attached to a prompt by vector recall.
     case recalled(id: String, text: String)
+    /// The user stopped the response above; `kept` says whether it stays in the model's context.
+    case stopped(id: String, entry: Int?, kept: Bool)
     case tool(ToolCall)
     case subagent(SubagentCall)
     case plan(Plan)
@@ -19,7 +21,7 @@ public enum TranscriptItem: Identifiable, Hashable, Sendable {
         switch self {
         case .user(let item): item.id
         case .assistant(let item): item.id
-        case .thinking(let id, _), .recalled(let id, _), .compacted(let id, _), .modelChanged(let id, _), .notice(let id, _, _): id
+        case .thinking(let id, _), .recalled(let id, _), .compacted(let id, _), .modelChanged(let id, _), .notice(let id, _, _), .stopped(let id, _, _): id
         case .tool(let call): call.key
         case .subagent(let call): call.key
         case .plan(let plan): plan.id

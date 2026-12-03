@@ -11,7 +11,7 @@ import UIKit
 final class AppModel {
     enum Tab: Hashable { case workspaces, approvals, jobs, daemons }
 
-    /// Something a notification asked to show.
+    /// A conversation to show in the sessions tab.
     struct Destination: Equatable {
         var agent: String
     }
@@ -183,11 +183,15 @@ final class AppModel {
     func open(_ target: Notifier.Target) {
         if let daemon = daemons.first(where: { $0.id == target.daemon }) { select(daemon) }
         if let agent = target.agent {
-            tab = .workspaces
-            destination = Destination(agent: agent)
+            show(agent: agent)
         } else if target.request != nil {
             tab = .approvals
         }
+    }
+
+    func show(agent: String) {
+        tab = .workspaces
+        destination = Destination(agent: agent)
     }
 
     func register(deviceToken: Data) async {

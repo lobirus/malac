@@ -25,6 +25,7 @@ private struct TranscriptScreen: View {
     @State private var model: TranscriptModel
     @State private var pinned = true
     @State private var talking = false
+    @State private var branching: BranchAction?
 
     init(session: DaemonSession, agentId: String) {
         self.session = session
@@ -40,19 +41,19 @@ private struct TranscriptScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if model.loading {
-                        ProgressView("Loading the transcript").frame(maxWidth: .infinity).padding(.top, 40)
+                        ProgressView("Loading the conversation").frame(maxWidth: .infinity).padding(.top, 40)
                     } else if let error = model.error {
-                        Label("Could not load the saved transcript: \(error)", systemImage: "exclamationmark.triangle")
+                        Label("Could not load the saved conversation: \(error)", systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(Palette.red)
                     }
                     ForEach(model.items) { item in
-                        TranscriptRow(item: item, session: session, cwd: agent?.cwd)
+                        TranscriptRow(item: item, session: session, agentId: agentId, cwd: agent?.cwd)
                     }
                     if let draft = model.draft {
                         DraftView(draft: draft)
                     }
                     if !model.loading, model.items.isEmpty, model.draft == nil {
-                        Text(agent?.live == true ? "Waiting for the first message." : "This session has no messages yet.")
+                        Text(agent?.live == true ? "Waiting for the first message." : "This conversation has no messages yet.")
                             .font(.callout).foregroundStyle(Palette.text3)
                             .frame(maxWidth: .infinity).padding(.top, 40)
                     }
@@ -107,11 +108,24 @@ private struct TranscriptScreen: View {
                     .accessibilityHint("Starts a spoken conversation through this agent")
                 }
             }
+            if agent?.isTopLevel == true {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { branching = .rewind } label: { Label("Rewind…", systemImage: "arrow.uturn.backward") }
+                            .disabled(state.isWorking(agentId))
+                        Button { branching = .fork } label: { Label("Fork…", systemImage: "arrow.triangle.branch") }
+                    } label: {
+                        Label("Conversation", systemImage: "ellipsis.circle")
+                    }
+                    .disabled(!session.isOnline)
+                }
+            }
         }
+        .sheet(item: $branching) { BranchSheet(session: session, agentId: agentId, action: $0) }
         .fullScreenCover(isPresented: $talking) {
             TalkView(session: session, tab: tab?.id, agent: agentId, title: agent?.displayName ?? "Agent")
         }
-        .task(id: state.generation) { await model.load() }
+        .task(id: state.generation(of: agentId)) { await model.load() }
         .onChange(of: session.revision) { model.rebuild() }
     }
 

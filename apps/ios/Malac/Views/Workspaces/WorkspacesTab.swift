@@ -1,7 +1,7 @@
 import MalacKit
 import SwiftUI
 
-/// Where a push in the workspaces stack leads.
+/// Where a push in the sessions stack leads. The wire calls a session a workspace.
 enum Route: Hashable {
     case workspace(String)
     case tab(String)
@@ -10,7 +10,7 @@ enum Route: Hashable {
     case job(String)
 }
 
-/// Workspaces → tabs → agents → transcript.
+/// Sessions → workspaces and their tabs → agents → conversation.
 struct WorkspacesTab: View {
     @Environment(AppModel.self) private var app
     @State private var path: [Route] = []
@@ -23,7 +23,7 @@ struct WorkspacesTab: View {
                         destination(route, session: session)
                     }
             }
-            .navigationTitle(app.session?.daemon.name ?? "Workspaces")
+            .navigationTitle(app.session?.daemon.name ?? "Sessions")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { DaemonMenu() }
             }
@@ -41,7 +41,7 @@ struct WorkspacesTab: View {
         switch route {
         case .workspace(let id): WorkspaceScreen(session: session, workspaceId: id)
         case .tab(let id): TabScreen(session: session, tabId: id)
-        case .agent(let id): AgentScreen(session: session, agentId: id, tabId: nil)
+        case .agent(let id): AgentScreen(session: session, agentId: id, tabId: nil).id(id)
         case .newAgent(let tab): AgentScreen(session: session, agentId: nil, tabId: tab)
         case .job(let id): JobLogView(session: session, jobId: id)
         }
@@ -83,7 +83,7 @@ private struct WorkspaceList: View {
         .malacList()
         .overlay {
             if state.isLoaded, state.workspaces.isEmpty {
-                ContentUnavailableView("No workspaces yet", systemImage: "square.stack.3d.up",
+                ContentUnavailableView("No sessions yet", systemImage: "square.stack.3d.up",
                                        description: Text("Start malac in a project on the daemon's machine, or run `malac --cwd <folder>`."))
             } else if !state.isLoaded {
                 ProgressView()
@@ -102,7 +102,7 @@ private struct WorkspaceRow: View {
         HStack(spacing: 12) {
             StatusDot(phase: phase)
             VStack(alignment: .leading, spacing: 2) {
-                Text(workspace.name.isEmpty ? "Workspace" : workspace.name).font(.body.weight(.medium))
+                Text(workspace.name.isEmpty ? "Session" : workspace.name).font(.body.weight(.medium))
                 Text(detail).font(.footnote).foregroundStyle(Palette.text2)
             }
         }
@@ -112,6 +112,7 @@ private struct WorkspaceRow: View {
 
     private var detail: String {
         var parts = [Format.plural(workspace.tabs, "tab")]
+        if !workspace.folders.isEmpty { parts.insert(Format.plural(workspace.folders.count, "workspace"), at: 0) }
         if workspace.running > 0 { parts.append("\(workspace.running) running") }
         if phase == .awaitingApproval { parts.append("needs approval") }
         if let updated = workspace.updated { parts.append(updated.formatted(.relative(presentation: .named))) }

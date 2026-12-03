@@ -46,7 +46,7 @@ public struct Transcript: Sendable {
     /// The saved history, with the answers to its approvals.
     public mutating func load(_ history: [Message], decisions: [DecisionRecord] = []) {
         for message in history {
-            if message.role == .user { userBlocks(message.content) } else { assistantBlocks(message.content, at: nil) }
+            if message.role == .user { userBlocks(message.content) } else { assistantMessage(message, at: nil) }
         }
         for record in decisions { decided(record) }
     }
@@ -78,7 +78,7 @@ public struct Transcript: Sendable {
             draft = next
         case .assistantMessage(let message):
             draft = nil
-            assistantBlocks(message.content, at: at)
+            assistantMessage(message, at: at)
         case let .toolStarted(callId, _, _, _):
             toolStarted(callId, at: at)
         case let .toolFinished(callId, _, output, isError, millis):
@@ -157,8 +157,8 @@ public struct Transcript: Sendable {
         }
     }
 
-    private mutating func assistantBlocks(_ blocks: [Block], at: Date?) {
-        for block in blocks {
+    private mutating func assistantMessage(_ message: Message, at: Date?) {
+        for block in message.content {
             switch block {
             case .text(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 append(.assistant(AssistantText(id: nextKey(), markdown: text, at: at)))
@@ -169,6 +169,9 @@ public struct Transcript: Sendable {
             default:
                 break
             }
+        }
+        if let kept = message.stopped {
+            append(.stopped(id: nextKey(), entry: message.entry, kept: kept))
         }
     }
 
