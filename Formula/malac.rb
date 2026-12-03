@@ -1,8 +1,8 @@
 class Malac < Formula
   desc "Multi-Agent Loop for Autonomous Coding"
   homepage "https://github.com/lobirus/malac"
-  url "https://github.com/lobirus/malac/archive/refs/tags/v1.2.5.tar.gz"
-  sha256 "8a41847decfba77879ebcc51bb472431dea163f4f060a07aacb3cf6d4c7b377f"
+  url "https://github.com/lobirus/malac/archive/refs/tags/v1.3.0.tar.gz"
+  sha256 "5056409c5160e62e664d2a8512981b8aaa16e809a8d332510010b51a946847df"
   license "MIT"
   head "https://github.com/lobirus/malac.git", branch: "main"
 
