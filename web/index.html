@@ -24,7 +24,7 @@
 <body>
   <a class="skip-link" href="#content">Skip to content</a>
   <div id="app" class="app">
-    <aside id="sidebar" class="sidebar" aria-label="Workspace">
+    <aside id="sidebar" class="sidebar" aria-label="Session">
       <div class="sidebar-head">
         <a id="brand" class="brand" href="#" aria-label="malac home">
           <span id="brand-logo" class="brand-logo"></span>
@@ -36,7 +36,7 @@
       <div id="workspace-slot" class="workspace-slot"></div>
       <div class="sidebar-actions">
         <button id="new-agent" class="button primary wide" type="button" title="New agent in this tab (N)"></button>
-        <button id="new-tab" class="button wide" type="button" title="Open a folder in a new tab (T)"></button>
+        <button id="new-tab" class="button wide" type="button" title="New tab in this workspace (T)"></button>
       </div>
       <nav class="sidebar-nav" aria-label="Views">
         <a class="nav-link" href="#" data-route="home"></a>
@@ -52,14 +52,14 @@
         <section class="sidebar-section" aria-labelledby="sessions-title">
           <div class="sidebar-title-row">
             <h2 id="sessions-title" class="sidebar-title">History</h2>
-            <div id="session-scope" class="segmented tiny" role="group" aria-label="Which sessions">
+            <div id="session-scope" class="segmented tiny" role="group" aria-label="Which conversations">
               <button type="button" data-scope="project">This folder</button>
               <button type="button" data-scope="all">All</button>
             </div>
           </div>
           <div class="search-field">
-            <label class="sr-only" for="session-filter">Filter sessions</label>
-            <input id="session-filter" class="input small" type="search" placeholder="Filter sessions" autocomplete="off" spellcheck="false">
+            <label class="sr-only" for="session-filter">Filter conversations</label>
+            <input id="session-filter" class="input small" type="search" placeholder="Filter conversations" autocomplete="off" spellcheck="false">
           </div>
           <div id="sessions" class="sessions"></div>
         </section>

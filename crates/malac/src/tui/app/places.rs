@@ -103,7 +103,7 @@ impl App {
             None => format!("this {} uses the model you picked last", scope.name()),
         });
         self.backend.command(Command::DefaultModel {
-            workspace,
+            workspace: Some(workspace),
             folder: (scope == Scope::Workspace).then(|| self.tab_cwd()),
             model,
         });

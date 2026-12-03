@@ -1,4 +1,4 @@
-// The tab home (a tab's start page), the welcome screen of a workspace
+// The tab home (a tab's start page), the welcome screen of a session
 // without tabs, and the agents overview.
 
 import {
@@ -34,6 +34,8 @@ import {
   renderKeyed,
   resource,
   resumeSession,
+  scopeModels,
+  setDefaultModel,
   state,
   stopAgent,
   tabAgents,
@@ -43,7 +45,7 @@ import {
 } from "./store.js";
 import { TranscriptView } from "./transcript.js";
 import { modelLabel, modelPicker, statusDot } from "./widgets.js";
-import { markerPills, recentFolders, switchWorkspace } from "./workspace.js";
+import { markerPills, openPlace, recentFolders, sessionsByUse } from "./workspace.js";
 
 export const TAGLINE = "Multi-Agent Loop for Autonomous Coding";
 
@@ -78,10 +80,10 @@ let instances = 0;
 
 /**
  * The start page of the selected tab: its folder, a composer for a new
- * agent, its agents and the folder's earlier sessions. Without a tab it is
- * the workspace's welcome screen.
+ * agent, its agents and the folder's earlier conversations. Without a tab it
+ * is the session's welcome screen.
  */
-export function homeView({ composerSlot, onQuickStart, onNewTab }) {
+export function homeView({ composerSlot, onQuickStart, onOpenFolder }) {
   const slot = `home${++instances}`;
   const cards = {
     agents: h("section", { class: "card", "aria-labelledby": `${slot}-agents` }),
@@ -113,12 +115,12 @@ export function homeView({ composerSlot, onQuickStart, onNewTab }) {
       cards.agents.hidden = !tab;
       cards.sessions.hidden = !tab;
       renderHero(slot, hero, tab);
-      if (!tab) renderWelcome(slot, welcome, onNewTab);
+      if (!tab) renderWelcome(slot, welcome, onOpenFolder);
       else {
         renderTabAgentsCard(slot, cards.agents, tab);
         renderSessionsCard(slot, cards.sessions, tab);
       }
-      renderModelsCard(slot, cards.models);
+      renderModelsCard(slot, cards.models, tab);
       renderServicesCard(slot, cards.services);
       renderMemoryCard(slot, cards.memory);
     },
@@ -153,9 +155,9 @@ function renderHero(slot, node, tab) {
   });
 }
 
-function renderWelcome(slot, node, onNewTab) {
+function renderWelcome(slot, node, onOpenFolder) {
   const folders = recentFolders();
-  const others = state.workspaces.filter((w) => w.id !== state.workspace?.id);
+  const others = sessionsByUse().filter((w) => w.id !== state.workspace?.id);
   renderKeyed(`${slot}:welcome`, JSON.stringify([state.workspace?.id, state.workspace?.name, folders, others.map((w) => [w.id, w.name, w.tabs, w.running])]), () => {
     const openHere = async (path) => {
       try {
@@ -170,9 +172,9 @@ function renderWelcome(slot, node, onNewTab) {
       h(
         "div",
         { class: "welcome-main" },
-        h("p", { class: "welcome-lead" }, state.workspace ? `Workspace ${state.workspace.name} has no tabs yet.` : "No workspace yet."),
-        h("p", { class: "muted" }, "Each tab is a project folder. Several agents can work in a tab, and every client sees the same tabs."),
-        h("button", { class: "button primary", type: "button", onclick: onNewTab }, icon("folder", 16), "Open a folder"),
+        h("p", { class: "welcome-lead" }, state.workspace ? `Session ${state.workspace.name} has no workspaces yet.` : "No session yet."),
+        h("p", { class: "muted" }, "A workspace is a project folder with its tabs. Several agents can work in a tab, and every client sees the same ones."),
+        h("button", { class: "button primary", type: "button", onclick: onOpenFolder }, icon("folder", 16), "Open a folder"),
       ),
       folders.length
         ? h(
@@ -202,7 +204,7 @@ function renderWelcome(slot, node, onNewTab) {
         ? h(
             "section",
             { class: "card", "aria-labelledby": `${slot}-others` },
-            h("header", { class: "card-head" }, h("h2", { id: `${slot}-others`, class: "card-title" }, "Other workspaces")),
+            h("header", { class: "card-head" }, h("h2", { id: `${slot}-others`, class: "card-title" }, "Other sessions")),
             h(
               "ul",
               { class: "plain-list" },
@@ -212,7 +214,7 @@ function renderWelcome(slot, node, onNewTab) {
                   {},
                   h(
                     "button",
-                    { class: "list-row", type: "button", onclick: () => switchWorkspace(w.id) },
+                    { class: "list-row", type: "button", onclick: () => openPlace(w.id, w.active_tab) },
                     icon("layers", 14),
                     h("span", { class: "strong" }, w.name),
                     h("span", { class: "muted small" }, `${plural(w.tabs, "tab")}${w.running ? ` · ${w.running} running` : ""}`),
@@ -281,12 +283,12 @@ function renderSessionsCard(slot, card, tab) {
   renderKeyed(`${slot}:sessions`, JSON.stringify([tab.id, sessions.map((s) => [s.id, s.title, s.model, s.updated])]), () => {
     setChildren(
       card,
-      cardHead(`${slot}-sessions`, "Earlier sessions in this folder"),
+      cardHead(`${slot}-sessions`, "Earlier conversations in this folder"),
       sessions.length
         ? h(
             "table",
             { class: "table compact clickable" },
-            h("thead", {}, h("tr", {}, h("th", {}, "Session"), h("th", { class: "hide-narrow" }, "Model"), h("th", { class: "num" }, "Updated"))),
+            h("thead", {}, h("tr", {}, h("th", {}, "Conversation"), h("th", { class: "hide-narrow" }, "Model"), h("th", { class: "num" }, "Updated"))),
             h(
               "tbody",
               {},
@@ -309,27 +311,30 @@ function renderSessionsCard(slot, card, tab) {
               ),
             ),
           )
-        : emptyRow("No earlier sessions in this folder."),
+        : emptyRow("No earlier conversations in this folder."),
     );
   });
 }
 
-function renderModelsCard(slot, card) {
+function renderModelsCard(slot, card, tab) {
   const models = resource("models");
-  const settings = resource("settings");
-  const key = JSON.stringify([models.data, models.loading, models.error, state.defaultModel, settings.data?.reloadable]);
+  const scopes = scopeModels(tab);
+  const key = JSON.stringify([models.data, models.loading, models.error, state.defaultModel, scopes, tab?.cwd]);
   renderKeyed(`${slot}:models`, key, () => {
-    const picker = modelPicker({
-      value: state.defaultModel,
-      title: "Default model for new sessions",
-      align: "end",
-      onChange: (spec) => saveDefaultModel(spec),
-    });
+    const picker = (label, scope, options) =>
+      h(
+        "div",
+        { class: "card-row" },
+        h("span", { class: "muted" }, label),
+        modelPicker({ title: "Model for new agents", align: "end", onChange: (spec) => setDefaultModel(scope, spec), ...options }).el,
+      );
     const providers = models.data?.providers ?? [];
     setChildren(
       card,
       cardHead("home-models", "Models and providers"),
-      h("div", { class: "card-row" }, h("span", { class: "muted" }, "Default model"), picker.el),
+      tab ? picker("This workspace", "workspace", { value: scopes.folder, allowUnset: true, unsetLabel: "As in the session" }) : null,
+      tab ? picker("This session", "session", { value: scopes.session, allowUnset: true, unsetLabel: "Last picked" }) : null,
+      picker("Last picked", "user", { value: state.defaultModel }),
       models.loading && !providers.length
         ? h("p", { class: "empty-note" }, h("span", { class: "spinner small" }), "Asking providers for their models")
         : models.error && !providers.length
@@ -369,26 +374,6 @@ export function providerStatus(p) {
   if (p.error === "no API key") return h("span", { class: "status warn", title: "Set a key in Settings, Providers" }, statusDot("waiting"), "No key");
   if (p.error) return h("span", { class: "status bad", title: p.error }, statusDot("failed"), h("span", { class: "ellipsis" }, p.error));
   return h("span", { class: "status ok" }, statusDot("ok"), "Responding");
-}
-
-async function saveDefaultModel(spec) {
-  const settings = resource("settings").data ?? (await ensure("settings").promise) ?? resource("settings").data;
-  if (!settings) {
-    toast("Could not load the settings", "error");
-    return;
-  }
-  const user = { ...(settings.user ?? {}), model: spec };
-  try {
-    const result = await api("/api/settings", { method: "PUT", body: { user } });
-    // The daemon takes a new default by itself (a `models` broadcast follows), running agents or not.
-    if (result.applied || (result.saved && settings.reloadable !== false)) {
-      state.defaultModel = spec;
-      invalidate("home", "composer");
-      toast(`Default model is now ${spec}`, "success");
-    } else toast(result.message ?? "Saved; apply the settings to use it", "warning");
-  } catch (error) {
-    toast(error.message, "error");
-  }
 }
 
 /** The control service's state, from the snapshot, as dot, text and details. */

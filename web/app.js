@@ -22,6 +22,7 @@ import {
   toast,
   usageParts,
 } from "./dom.js";
+import { openBranches } from "./branches.js";
 import { icon, pigLogo } from "./icons.js";
 import { jobsView } from "./jobs.js";
 import { startPush } from "./push.js";
@@ -43,9 +44,12 @@ import {
   displayName,
   ensure,
   ensureAgent,
+  folderTabs,
   forgetToken,
   invalidate,
+  keepStopped,
   lineage,
+  newAgentModel,
   params,
   readToken,
   reconnectNow,
@@ -53,9 +57,11 @@ import {
   renderKeyed,
   requestMode,
   resumeSession,
+  scopeModels,
   selectTab,
   selectedAgent,
   setAuthFailedHandler,
+  setDefaultModel,
   setNavigator,
   setResyncHandler,
   setTabLostHandler,
@@ -346,7 +352,7 @@ function show(requested) {
       ui.settings.show(route.section);
       break;
     default:
-      ui.home = homeView({ composerSlot: h("div", { class: "home-composer" }), onQuickStart: quickStart, onNewTab: newTab });
+      ui.home = homeView({ composerSlot: h("div", { class: "home-composer" }), onQuickStart: quickStart, onOpenFolder: openFolder });
       mount(h("div", { class: "view-scroll" }, ui.home.root));
       ui.home.root.querySelector(".home-composer").append(els.composer);
       ui.home.render();
@@ -395,7 +401,7 @@ function newAgent() {
 /** Starts an empty agent in the tab (agent_start) and opens it, ready for a first message. */
 async function startAgentHere(tab) {
   try {
-    const reply = await startAgent(tab.id, ui.newModel ?? tab.options?.model ?? undefined);
+    const reply = await startAgent(tab.id, ui.newModel);
     go({ name: "tab", tab: reply.tab ?? tab.id, agent: reply.agent });
     requestAnimationFrame(() => els.input.focus());
   } catch (error) {
@@ -403,12 +409,25 @@ async function startAgentHere(tab) {
   }
 }
 
+/** Another tab in the workspace in use. */
 async function newTab() {
-  const tab = await openFolderPicker();
-  if (tab) {
-    go({ name: "tab", tab, fresh: true });
-    requestAnimationFrame(() => els.input.focus());
+  const tab = currentTab();
+  if (!tab) return openFolder();
+  try {
+    openTab(await createTab(tab.cwd));
+  } catch (error) {
+    toast(error.message, "error");
   }
+}
+
+async function openFolder() {
+  const tab = await openFolderPicker();
+  if (tab) openTab(tab);
+}
+
+function openTab(tab) {
+  go({ name: "tab", tab, fresh: true });
+  requestAnimationFrame(() => els.input.focus());
 }
 
 function quickStart(text) {
@@ -441,8 +460,8 @@ function renderSidebar() {
 
 function renderWorkspaceSlot() {
   const ws = state.workspace;
-  renderKeyed("workspace", JSON.stringify([ws?.id, ws?.name, state.daemon?.attached]), () => {
-    setChildren(els.workspaceSlot, state.daemon?.attached ? null : workspaceButton());
+  renderKeyed("workspace", JSON.stringify([ws?.id, ws?.name, currentTab()?.cwd, state.daemon?.attached]), () => {
+    setChildren(els.workspaceSlot, state.daemon?.attached ? null : workspaceButton({ onOpenFolder: openFolder }));
   });
 }
 
@@ -598,7 +617,7 @@ function renderSessions() {
     if (!sessions.length) {
       setChildren(
         els.sessions,
-        h("p", { class: "sidebar-empty" }, filter ? "No sessions match." : ui.sessionScope === "project" ? "No other sessions in this folder." : "No other saved sessions."),
+        h("p", { class: "sidebar-empty" }, filter ? "No conversations match." : ui.sessionScope === "project" ? "No other conversations in this folder." : "No other saved conversations."),
       );
       return;
     }
@@ -645,7 +664,7 @@ function sessionRow(session) {
     ),
     h(
       "button",
-      { class: "icon-button small session-delete", type: "button", "aria-label": `Delete session ${title}`, title: "Delete session", onclick: () => removeSession(session) },
+      { class: "icon-button small session-delete", type: "button", "aria-label": `Delete conversation ${title}`, title: "Delete conversation", onclick: () => removeSession(session) },
       icon("trash", 14),
     ),
   );
@@ -653,7 +672,7 @@ function sessionRow(session) {
 
 async function removeSession(session) {
   const ok = await confirmDialog({
-    title: "Delete this session?",
+    title: "Delete this conversation?",
     message: `“${session.title || session.label}” and its transcript are deleted from disk. This cannot be undone.`,
     confirm: "Delete",
     danger: true,
@@ -661,7 +680,7 @@ async function removeSession(session) {
   if (!ok) return;
   try {
     await deleteSession(session.id);
-    toast("Session deleted");
+    toast("Conversation deleted");
   } catch (error) {
     toast(error.message, "error");
   }
@@ -700,7 +719,7 @@ function renderConnection() {
 // Tab bar
 
 function renderTabs() {
-  const tabs = state.workspace?.tabs ?? [];
+  const tabs = folderTabs();
   const waiting = [...state.pending.values()];
   const key = JSON.stringify([
     state.tab,
@@ -766,7 +785,7 @@ function renderTopbarStatus(agent) {
     setChildren(
       els.topbarStatus,
       statusDot(waiting ? "waiting" : agent.live ? agent.status : "idle"),
-      h("span", { class: "topbar-status-text" }, waiting ? "Waiting for approval" : agent.live ? STATUS_TEXT[agent.status] ?? agent.status : "Saved session"),
+      h("span", { class: "topbar-status-text" }, waiting ? "Waiting for approval" : agent.live ? STATUS_TEXT[agent.status] ?? agent.status : "Saved"),
       activity ? h("span", { class: "topbar-activity", title: activity }, activity) : null,
     );
   });
@@ -793,6 +812,11 @@ function renderTopbarControls(agent) {
       items.push(usageMeter(agent));
       if (agent.live) {
         items.push(
+          h(
+            "button",
+            { class: "icon-button", type: "button", disabled: running, "aria-label": "Conversation tree", title: "Conversation tree: go back or branch off", onclick: () => openBranches(agent, "tree", draftMessage) },
+            icon("branch", 16),
+          ),
           h(
             "button",
             { class: "icon-button", type: "button", disabled: running, "aria-label": "Compact the conversation", title: "Compact the conversation", onclick: () => compactAgent(agent) },
@@ -1025,8 +1049,8 @@ function renderComposer() {
   if (!agent) els.input.placeholder = tab ? `Describe a task for a new agent in ${tab.name}` : "Open a folder first";
   else if (agent.live && !agent.title && !agent.parent) els.input.placeholder = `Describe a task for this agent in ${tab?.name ?? "this tab"}`;
   else if (agent.live) els.input.placeholder = agent.parent ? `Message ${agent.label}` : "Send a follow-up";
-  else els.input.placeholder = "Send a message to continue this session";
-  const fallback = tab?.options?.model ?? state.defaultModel;
+  else els.input.placeholder = "Send a message to continue this conversation";
+  const fallback = newAgentModel(tab);
   renderKeyed("composer-model", JSON.stringify([Boolean(agent), ui.newModel, fallback, state.models]), () => {
     if (agent) {
       setChildren(els.composerModel);
@@ -1072,7 +1096,7 @@ async function submitComposer() {
     attachments,
     agent: agent?.id ?? null,
     tab: tab?.id ?? null,
-    model: agent ? undefined : ui.newModel ?? tab?.options?.model ?? state.defaultModel ?? undefined,
+    model: ui.newModel,
   };
   ui.sending = true;
   els.send.disabled = true;
@@ -1089,6 +1113,7 @@ async function submitComposer() {
     ui.paths = [];
     renderAttachments();
     autosize();
+    if (!agent) ui.newModel = null;
     if (!agent || reply.agent !== agent.id) go({ name: "tab", tab: reply.tab ?? tab?.id, agent: reply.agent });
     els.input.focus();
     ui.transcript?.jumpToEnd();
@@ -1105,15 +1130,20 @@ async function submitComposer() {
 // expands them. Names follow the terminal UI.
 
 const BUILTIN_COMMANDS = [
-  { name: "model", argument_hint: "[provider/model]", description: "Show or switch the model" },
+  { name: "model", argument_hint: "[workspace|session] [provider/model]", description: "Switch the model, or the one new agents get" },
   { name: "mode", argument_hint: "[ask|edits|autopilot]", description: "Show or change this tab's permission mode" },
   { name: "agents", description: "Agents and subagents, and what they are doing" },
+  { name: "tree", description: "Go back to any point of this conversation, on any branch" },
+  { name: "rewind", description: "Go back to before an earlier message" },
+  { name: "fork", description: "Continue from an earlier point in a new tab" },
+  { name: "drop", description: "Leave the latest stopped response out of the context" },
+  { name: "keep", description: "Put the latest stopped response back into the context" },
   { name: "compact", description: "Summarize the conversation to free context" },
   { name: "clear", aliases: ["new"], description: "Start a new agent in this tab" },
-  { name: "resume", description: "Find a saved session" },
+  { name: "resume", description: "Find a saved conversation" },
   { name: "cost", description: "Token usage and cost of this agent" },
   { name: "context", description: "Instruction files, docs, index, skills, commands and plugins in use" },
-  { name: "cd", argument_hint: "[folder]", description: "Work in another folder, in a new tab" },
+  { name: "cd", argument_hint: "[folder]", description: "Work in another folder" },
   { name: "jobs", description: "Background processes the agents started" },
   { name: "mcp", description: "Connected tool servers" },
   { name: "memory", description: "Saved memories" },
@@ -1256,7 +1286,9 @@ function runBuiltin(name, args) {
   const agent = selectedAgent();
   const tab = currentTab();
   switch (name) {
-    case "model":
+    case "model": {
+      const [, scope, spec] = /^(workspace|session)(?:\s+(\S+))?$/.exec(args) ?? [];
+      if (scope) return scopeModel(scope, spec);
       if (!args) {
         (els.topbarControls.querySelector(".model-picker") ?? els.composerModel.querySelector(".model-picker"))?.click();
       } else if (agent) {
@@ -1265,9 +1297,10 @@ function runBuiltin(name, args) {
       } else {
         ui.newModel = args;
         invalidate("composer");
-        toast(`New agents here use ${args}`);
+        toast(`The next agent here uses ${args}`);
       }
       return;
+    }
     case "mode": {
       if (!tab) return toast("Open a folder first", "warning");
       const mode = MODES.find((m) => m.mode === args.toLowerCase());
@@ -1286,6 +1319,13 @@ function runBuiltin(name, args) {
       return go({ name: "settings", section: "memory" });
     case "context":
       return go({ name: "settings", section: "context" });
+    case "tree":
+    case "rewind":
+    case "fork":
+      return agent ? openBranches(agent, name, draftMessage) : toast("Open a conversation first", "warning");
+    case "drop":
+    case "keep":
+      return agent ? keepStopped(agent, name === "keep") : toast("Open a conversation first", "warning");
     case "compact":
       if (agent?.live) compactAgent(agent);
       else toast("Open a live agent first", "warning");
@@ -1300,10 +1340,26 @@ function runBuiltin(name, args) {
       if (!agent) return toast("Open an agent first", "warning");
       return toast(`${displayName(agent)}: ${usageParts(agent.usage, agent.contextTokens).join(", ") || "no usage yet"}`);
     case "cd":
-      return args ? openFolderTab(args) : newTab();
+      return args ? openFolderTab(args) : openFolder();
     case "help":
       return showHelp();
   }
+}
+
+/** `/model workspace provider/model`: the default of new agents there; `default` clears it. */
+function scopeModel(scope, spec) {
+  if (!currentTab()) return toast("Open a folder first", "warning");
+  const models = scopeModels();
+  if (!spec) return toast(`New agents in this ${scope}: ${(scope === "session" ? models.session : models.folder) ?? "the model picked last"}`);
+  return setDefaultModel(scope, spec === "default" ? null : spec);
+}
+
+/** Puts a message into the box to be changed and sent again, unless something is being written there. */
+function draftMessage(text) {
+  if (els.input.value.trim()) return;
+  els.input.value = text;
+  autosize();
+  els.input.focus();
 }
 
 // `/cd path`: relative to the selected tab's folder; `~/` is the home directory.
@@ -1518,9 +1574,10 @@ async function deliverInbox() {
 
 const SHORTCUTS = [
   { keys: ["N"], alt: ["Ctrl", "Shift", "O"], label: "New agent in this tab" },
-  { keys: ["T"], label: "Open a folder in a new tab" },
+  { keys: ["T"], label: "New tab in this workspace" },
+  { keys: ["O"], label: "Open a folder" },
   { keys: ["1"], to: ["9"], label: "Go to tab 1 to 9" },
-  { keys: ["W"], label: "Switch workspace" },
+  { keys: ["W"], label: "Switch session or workspace" },
   { keys: ["/"], label: "Focus the message box" },
   { keys: ["Esc"], label: "Leave the message box, or stop the running agent from an empty one" },
   { keys: ["Ctrl", "Shift", "Space"], label: "Dictate into the message box; Enter inserts the text, Esc cancels (when dictation is set up)" },
@@ -1530,7 +1587,7 @@ const SHORTCUTS = [
   { keys: ["M"], label: "Cycle this tab's permission mode" },
   { keys: ["D"], label: "Switch between light and dark" },
   { keys: ["["], label: "Show or hide the sidebar" },
-  { keys: ["Ctrl", "K"], label: "Filter sessions" },
+  { keys: ["Ctrl", "K"], label: "Filter conversations" },
   { keys: ["↑"], label: "Previous message (in an empty message box)" },
   { keys: ["Alt", "Shift", "←"], label: "Move the focused tab (with →)" },
   { keys: ["?"], label: "This help" },
@@ -1644,10 +1701,11 @@ function bindShortcuts() {
     const actions = {
       n: newAgent,
       t: newTab,
+      o: openFolder,
       w: () => {
         if (narrowScreen.matches || !ui.sidebarOpen) setSidebar(true);
         const button = els.workspaceSlot.querySelector("button");
-        if (button) openWorkspaceMenu(button);
+        if (button) openWorkspaceMenu(button, { onOpenFolder: openFolder });
       },
       "/": () => els.input.focus(),
       a: () => go({ name: "agents" }),
@@ -1659,7 +1717,7 @@ function bindShortcuts() {
       "?": showHelp,
     };
     if (/^[1-9]$/.test(event.key)) {
-      const tab = state.workspace?.tabs[Number(event.key) - 1];
+      const tab = folderTabs()[Number(event.key) - 1];
       if (tab) {
         event.preventDefault();
         go({ name: "tab", tab: tab.id });
@@ -1693,7 +1751,7 @@ function bindChrome() {
   setChildren(els.collapseSidebar, icon("sidebar", 16));
   setChildren(els.toggleSidebar, icon("sidebar", 16));
   setChildren(els.newAgent, icon("plus", 16), h("span", {}, "New agent"));
-  setChildren(els.newTab, icon("folder", 16), h("span", {}, "New tab"));
+  setChildren(els.newTab, icon("plus", 16), h("span", {}, "New tab"));
   setChildren(els.helpButton, icon("keyboard", 16));
   setChildren(els.settingsButton, icon("settings", 16));
   renderThemeButton();

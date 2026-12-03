@@ -59,6 +59,7 @@ const JOBS_JS: &str = include_str!("../../../../web/jobs.js");
 const REMOTE_JS: &str = include_str!("../../../../web/remote.js");
 const VOICE_JS: &str = include_str!("../../../../web/voice.js");
 const VIEWER_JS: &str = include_str!("../../../../web/viewer.js");
+const BRANCHES_JS: &str = include_str!("../../../../web/branches.js");
 const STYLE_CSS: &str = include_str!("../../../../web/style.css");
 const FAVICON_SVG: &str = include_str!("../../../../web/favicon.svg");
 const PUSH_JS: &str = include_str!("../../../../web/push.js");
@@ -271,6 +272,10 @@ impl Server {
                 get(|| async { script("remote.js", REMOTE_JS) }),
             )
             .route("/voice.js", get(|| async { script("voice.js", VOICE_JS) }))
+            .route(
+                "/branches.js",
+                get(|| async { script("branches.js", BRANCHES_JS) }),
+            )
             .route(
                 "/viewer.js",
                 get(|| async { script("viewer.js", VIEWER_JS) }),

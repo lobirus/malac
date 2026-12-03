@@ -188,7 +188,7 @@ async fn new_agents_get_the_nearest_model_set() {
     let set = async |folder: Option<&Path>, model: Option<&str>| {
         client
             .request(Command::DefaultModel {
-                workspace: session.clone(),
+                workspace: Some(session.clone()),
                 folder: folder.map(Path::to_path_buf),
                 model: model.map(str::to_owned),
             })

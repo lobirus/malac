@@ -3891,6 +3891,20 @@ dl.kv.paths dt {
   white-space: pre-wrap;
 }
 
+.left-out {
+  opacity: 0.55;
+}
+
+.stopped-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 12px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
 .turn-end {
   display: flex;
   flex-wrap: wrap;
@@ -5463,20 +5477,39 @@ dl.kv.paths dt {
   list-style: none;
 }
 
-.workspace-item {
+.workspace-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.session-item + .session-item {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.session-item-head {
   display: flex;
   align-items: center;
   gap: 2px;
-  border-radius: var(--radius-sm);
+  min-width: 0;
+  padding-left: 8px;
 }
 
-.workspace-item:hover {
-  background: var(--surface-2);
+.session-item-name {
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workspace-open {
   display: grid;
-  flex: 1;
+  width: 100%;
   grid-template-columns: 16px minmax(0, 1fr);
   column-gap: 6px;
   min-width: 0;
@@ -5486,6 +5519,10 @@ dl.kv.paths dt {
   background: none;
   color: var(--text);
   text-align: left;
+}
+
+.workspace-open:hover {
+  background: var(--surface-2);
 }
 
 .workspace-open:active {
@@ -5530,6 +5567,7 @@ dl.kv.paths dt {
 .popover-foot {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--border);
 }
@@ -5693,24 +5731,10 @@ dl.kv.paths dt {
   border: 1.5px solid var(--dot-idle);
 }
 
-.tab-text {
-  display: grid;
-  min-width: 0;
-  line-height: 1.2;
-}
-
 .tab-name {
   overflow: hidden;
   font-size: 13px;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tab-path {
-  overflow: hidden;
-  color: var(--text-3);
-  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -5945,6 +5969,30 @@ dl.kv.paths dt {
 .list-row > .icon {
   flex: none;
   color: var(--text-3);
+}
+
+/* Conversation tree */
+
+.modal.branches-modal {
+  width: min(640px, 100%);
+}
+
+.branch-list {
+  max-height: min(480px, 60vh);
+  margin: 10px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.branch-row {
+  display: flex;
+  align-items: center;
+  padding-left: calc(var(--depth) * 18px);
+}
+
+.branch-row.aside .list-row {
+  color: var(--text-2);
 }
 
 /* Folder picker */
@@ -6367,10 +6415,6 @@ span.attached-chip,
   }
 
   .tab-count {
-    display: none;
-  }
-
-  .tab-path {
     display: none;
   }
 

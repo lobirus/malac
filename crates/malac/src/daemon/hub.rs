@@ -302,16 +302,16 @@ impl Hub {
             .or_else(|| self.base.read().unwrap().model.clone())
     }
 
-    fn model_picked(&self, model: &str) {
-        let picked = PickedModel {
+    fn model_picked(&self, model: Option<&str>) {
+        let picked = model.map(|model| PickedModel {
             model: model.to_owned(),
             configured: self.base.read().unwrap().model.clone(),
-        };
-        if self.state.lock().unwrap().picked.replace(picked.clone()) == Some(picked.clone()) {
+        });
+        if std::mem::replace(&mut self.state.lock().unwrap().picked, picked.clone()) == picked {
             return;
         }
         if let Some(store) = &self.store {
-            if let Err(err) = store.set_picked_model(Some(picked)) {
+            if let Err(err) = store.set_picked_model(picked) {
                 tracing::warn!("cannot save the picked model: {err:#}");
             }
         }
@@ -1612,7 +1612,7 @@ impl Hub {
             Command::Model { agent, model } => {
                 let (_, handle) = self.open_agent(conn, &agent, None).await?;
                 handle.set_model(&model);
-                self.model_picked(&model);
+                self.model_picked(Some(&model));
                 return Ok(None);
             }
             Command::Compact { agent } => {
@@ -1636,7 +1636,15 @@ impl Hub {
                 self.ack(Some(agent), Some(tab))
             }
             Command::DefaultModel {
-                workspace,
+                workspace: None,
+                model,
+                ..
+            } => {
+                self.model_picked(model.as_deref());
+                self.ack(None, None)
+            }
+            Command::DefaultModel {
+                workspace: Some(workspace),
                 folder,
                 model,
             } => {
@@ -1867,7 +1875,7 @@ impl Hub {
     ) -> Result<AgentHandle> {
         let runtime = self.runtime(tab).await?;
         if let Some(model) = &model {
-            self.model_picked(model);
+            self.model_picked(Some(model));
         }
         let model = model.or_else(|| self.new_agent_model(tab, &runtime));
         let handle = runtime.spawn_agent(AgentSpec {
@@ -1929,6 +1937,8 @@ impl Hub {
         let name = self.unique_tab_name(&workspace, &source.name);
         let tab = self.add_tab(&workspace, &name, &source.cwd, source.options)?;
         self.open_agent(conn, &copy, Some(&tab)).await?;
+        // To clients it looks like a new agent, which has no history to load.
+        self.host.bus.emit(&copy, Event::HistoryChanged);
         self.activate_tab(&tab)?;
         Ok((copy, tab))
     }

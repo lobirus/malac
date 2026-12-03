@@ -15,13 +15,13 @@ import { remoteSection } from "./remote.js";
 import { setSpeakHere, speakHere } from "./voice.js";
 
 export const SECTIONS = [
-  { id: "general", title: "General", icon: "settings", blurb: "Models, permission mode and limits for new sessions." },
+  { id: "general", title: "General", icon: "settings", blurb: "Models, permission mode and limits for new agents." },
   { id: "providers", title: "Providers", icon: "server", blurb: "Model providers, their endpoints and API keys." },
   { id: "models", title: "Models", icon: "cpu", blurb: "Per-model overrides for context size, output length and sampling." },
   { id: "permissions", title: "Permissions", icon: "shield", blurb: "Rules that allow or deny tool calls without asking." },
   { id: "mcp", title: "MCP servers", icon: "plug", blurb: "External tool servers over stdio, HTTP or WebSocket." },
   { id: "control", title: "Control service", icon: "monitor", blurb: "Browser and computer control through malac-control." },
-  { id: "memory", title: "Memory", icon: "bookmark", blurb: "Durable facts agents remember across sessions." },
+  { id: "memory", title: "Memory", icon: "bookmark", blurb: "Durable facts agents remember across conversations." },
   { id: "agents", title: "Agents", icon: "agents", blurb: "Subagent limits, agent types and skills." },
   { id: "context", title: "Project context", icon: "book", blurb: "What agents in the active tab read about its project." },
   { id: "profiles", title: "Profiles", icon: "layers", blurb: "Named overlays selected with malac --profile <name>." },
@@ -573,7 +573,7 @@ export class SettingsPage {
     // Providers and the default model need no reload: open tabs use them at
     // once, even while agents run, and pickers list them right away.
     this.banner = result.applied
-      ? { kind: "success", title: "Saved and applied", message: "New sessions use these settings." }
+      ? { kind: "success", title: "Saved and applied", message: "New agents use these settings." }
       : live && result.saved
         ? { kind: "success", title: "Saved and applied", message: "Providers and the default model take effect at once, in open tabs too." }
         : {
@@ -933,7 +933,7 @@ export class SettingsPage {
     return [
       this.fileNote(),
       this.group("Models", [
-        this.field(["model"], { type: "model", label: "Main model", help: "Used for new sessions unless you pick another.", unsetLabel: "Automatic" }),
+        this.field(["model"], { type: "model", label: "Main model", help: "Used for new agents unless you pick another.", unsetLabel: "Automatic" }),
         this.field(["small_model"], { type: "model", label: "Small model", help: "Cheaper model for compaction summaries.", unsetLabel: "Same as main model" }),
         this.field(["vision_model"], { type: "model", label: "Vision model", help: "Describes images for models that cannot see them.", unsetLabel: "None" }),
       ]),
@@ -2835,8 +2835,8 @@ export class SettingsPage {
       const ok = await confirmDialog({
         title: "Stop the daemon?",
         message: busy
-          ? `${plural(i.agents_running, "agent")} and ${plural(i.jobs_running, "job")} are running and will be stopped. Workspaces and transcripts are kept; malac starts the daemon again when needed.`
-          : "Workspaces and transcripts are kept; malac starts the daemon again when needed. This page reconnects once it runs again.",
+          ? `${plural(i.agents_running, "agent")} and ${plural(i.jobs_running, "job")} are running and will be stopped. Sessions and conversations are kept; malac starts the daemon again when needed.`
+          : "Sessions and conversations are kept; malac starts the daemon again when needed. This page reconnects once it runs again.",
         confirm: "Stop daemon",
         danger: true,
       });
@@ -2870,7 +2870,7 @@ export class SettingsPage {
                   "dd",
                   { class: "tabular" },
                   [
-                    plural(i.workspaces, "workspace"),
+                    plural(i.workspaces, "session"),
                     `${plural(i.tabs_loaded, "tab")} loaded`,
                     `${plural(i.agents_running, "agent")} running`,
                     `${plural(i.jobs_running, "job")} running`,
@@ -2882,7 +2882,7 @@ export class SettingsPage {
               ]
             : null,
         ),
-        d.attached ? h("p", { class: "field-note" }, icon("info", 14), "This page belongs to a terminal session, not the daemon; workspaces and tabs are not available here.") : null,
+        d.attached ? h("p", { class: "field-note" }, icon("info", 14), "This page belongs to a terminal session, not the daemon; sessions and tabs are not available here.") : null,
         h(
           "div",
           { class: "row-actions" },
@@ -2890,7 +2890,7 @@ export class SettingsPage {
           d.attached ? null : h("button", { class: "button small danger", type: "button", onclick: stop }, "Stop daemon"),
         ),
       ],
-      { description: "One daemon per user holds every workspace, tab and agent. Terminals, browsers and editors are its clients." },
+      { description: "One daemon per user holds every session, tab and agent. Terminals, browsers and editors are its clients." },
     );
   }
 

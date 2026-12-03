@@ -31,6 +31,7 @@ import {
   decide,
   displayName,
   invalidate,
+  keepStopped,
   loadHistory,
   state,
   todoProgress,
@@ -350,8 +351,25 @@ export class TranscriptView {
     invalidate("jump");
   }
 
+  /** Shows the conversation as it is now, where the reader was in it. */
+  async reload() {
+    const top = this.pinned ? null : this.scroller?.scrollTop;
+    this.clearDraft();
+    this.ready = false;
+    this.root.replaceChildren();
+    this.cards.clear();
+    this.approvals.clear();
+    this.awaitingImages.clear();
+    this.spawns = [];
+    this.lastTodo = null;
+    this.turn = null;
+    await this.load();
+    if (top != null) this.scroller.scrollTop = top;
+  }
+
   async load() {
     const agent = this.agent;
+    const run = (this.run = {});
     let saved = agent.history;
     if (!saved) {
       const loading = h("div", { class: "transcript-loading" }, h("span", { class: "spinner" }), "Loading transcript");
@@ -363,9 +381,9 @@ export class TranscriptView {
       }
       loading.remove();
     }
-    if (!state.views.has(this)) return;
+    if (!state.views.has(this) || this.run !== run) return;
     if (saved.error) this.notice("error", `Could not load the saved transcript: ${saved.error}`);
-    for (const message of saved.messages) this.message(message);
+    saved.messages.forEach((message, i) => this.message(message, saved.entries?.[i]));
     // What the user answered, kept with the session: on the cards of the calls that asked.
     for (const [call, info] of decisionsByCall(saved.decisions)) {
       const card = this.cards.get(call);
@@ -399,7 +417,7 @@ export class TranscriptView {
         break;
       case "assistant_message":
         this.clearDraft();
-        this.assistantBlocks(env.message.content, env.at);
+        this.assistantMessage(env.message, env.entry, env.at);
         this.scheduleImageFetch();
         break;
       case "tool_started":
@@ -453,9 +471,9 @@ export class TranscriptView {
     this.follow();
   }
 
-  message(message) {
+  message(message, entry) {
     if (message.role === "user") this.userBlocks(message.content);
-    else this.assistantBlocks(message.content);
+    else this.assistantMessage(message, entry);
   }
 
   userBlocks(blocks) {
@@ -478,12 +496,18 @@ export class TranscriptView {
     if (text.length || images.length || attachments.length) this.userMessage(text.join("\n"), images, null, attachments);
   }
 
-  assistantBlocks(blocks, at) {
-    for (const block of blocks) {
-      if (block.type === "text" && block.text.trim()) this.append(assistantNode(block.text, at));
-      else if (block.type === "thinking" && block.text.trim()) this.append(thinkingNode(block.text));
+  assistantMessage(message, entry, at) {
+    const left = message.stopped === false;
+    const show = (node) => {
+      node.classList.toggle("left-out", left);
+      this.append(node);
+    };
+    for (const block of message.content) {
+      if (block.type === "text" && block.text.trim()) show(assistantNode(block.text, at));
+      else if (block.type === "thinking" && block.text.trim()) show(thinkingNode(block.text));
       else if (block.type === "tool_use") this.toolUse(block, at);
     }
+    if (message.stopped != null) this.append(stoppedNode(this.agent, entry, message.stopped));
   }
 
   userMessage(text, images, at, attachments = []) {
@@ -770,6 +794,17 @@ function attachmentChip(attachment) {
 
 function assistantNode(text, at) {
   return h("div", { class: "msg assistant" }, markdownNode(text, "assistant"), messageTools(() => text, at));
+}
+
+/** Where the user stopped a response, and whether it stays in the model's context. */
+function stoppedNode(agent, entry, kept) {
+  return h(
+    "div",
+    { class: "stopped-line" },
+    icon("stop", 14),
+    h("span", {}, kept ? "Stopped. The part above stays in the context." : "Stopped. The part above is not in the context."),
+    h("button", { class: "link", type: "button", onclick: () => keepStopped(agent, !kept, entry) }, kept ? "Remove" : "Put back"),
+  );
 }
 
 function thinkingNode(text) {

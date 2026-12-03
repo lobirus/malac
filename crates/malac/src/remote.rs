@@ -427,7 +427,7 @@ impl Remote {
         }
         self.client
             .request(Command::DefaultModel {
-                workspace: current.id,
+                workspace: Some(current.id),
                 folder,
                 model: (spec != "default").then(|| spec.to_owned()),
             })

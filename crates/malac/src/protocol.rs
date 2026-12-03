@@ -116,10 +116,12 @@ pub enum Command {
         entry: Option<EntryId>,
         keep: bool,
     },
-    /// The model new agents get in a workspace's folder, or in the whole
-    /// workspace without one. `null` goes back to the model last picked.
+    /// The model new agents get in a workspace's folder, in the whole
+    /// workspace without one, or everywhere else without either. `null`
+    /// goes back to the model last picked, and from there to the configured one.
     DefaultModel {
-        workspace: WorkspaceId,
+        #[serde(default)]
+        workspace: Option<WorkspaceId>,
         #[serde(default)]
         folder: Option<PathBuf>,
         model: Option<String>,

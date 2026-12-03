@@ -421,7 +421,7 @@ function workspaceUpdated(summary) {
   upsertSummary(summary);
   if (state.workspace?.id === summary.id) {
     Object.assign(state.workspace, { name: summary.name, active_tab: summary.active_tab, updated: summary.updated });
-    invalidate("tabs", "title", "home");
+    invalidate("tabs", "title", "home", "composer");
   }
 }
 
@@ -464,9 +464,11 @@ function tabClosed({ workspace, tab }) {
   if (!view) return;
   const index = view.tabs.findIndex((t) => t.id === tab);
   if (index < 0) return;
+  const here = folderTabs(view.tabs[index]);
+  const place = here.findIndex((t) => t.id === tab);
   view.tabs.splice(index, 1);
   if (state.tab === tab) {
-    const next = view.tabs[Math.min(index, view.tabs.length - 1)] ?? null;
+    const next = here[place + 1] ?? here[place - 1] ?? view.tabs[Math.min(index, view.tabs.length - 1)] ?? null;
     selectTab(next?.id ?? null);
     tabSelectionLost(tab);
   }
@@ -541,6 +543,23 @@ export function tabById(id) {
 
 export function currentTab() {
   return tabById(state.tab);
+}
+
+/** The tabs of a workspace: those on the same folder, by default the selected tab's. */
+export function folderTabs(tab = currentTab()) {
+  return (state.workspace?.tabs ?? []).filter((t) => t.cwd === tab?.cwd);
+}
+
+/** The models set for new agents in the session and in the workspace (folder) in use. */
+export function scopeModels(tab = currentTab()) {
+  const session = state.workspaces.find((w) => w.id === state.workspace?.id);
+  return { session: session?.model ?? null, folder: session?.folders?.find((f) => f.path === tab?.cwd)?.model ?? null };
+}
+
+/** The model a new agent of the tab gets when the user picks none. */
+export function newAgentModel(tab = currentTab()) {
+  const { session, folder } = scopeModels(tab);
+  return tab?.options?.model ?? folder ?? session ?? state.defaultModel;
 }
 
 export function tabOfAgent(id) {
@@ -733,6 +752,7 @@ function onEvent({ tab, envelope }) {
   agent.lastEvent = envelope.at;
   if (envelope.type === "agent_started") agentStarted(agent, envelope, entry.n);
   if (envelope.type === "user_message") claimImages(agent, envelope);
+  if (envelope.type === "history_changed") return historyChanged(agent);
   record(agent, entry);
   track(agent, envelope);
   trackPermission(agent, envelope, tab);
@@ -742,6 +762,15 @@ function onEvent({ tab, envelope }) {
   }
   invalidate("sidebar", "tabs", "header", "agents");
   if (agent.id === state.selected) invalidate("composer");
+}
+
+// The conversation continues from another point, or a stopped response was
+// kept or left out: the transcript on disk says what it is now.
+function historyChanged(agent) {
+  agent.history = null;
+  for (const view of state.views) {
+    if (view.agent === agent) view.reload();
+  }
 }
 
 function agentStarted(agent, envelope, n) {
@@ -876,7 +905,7 @@ export async function loadHistory(agent) {
   const cutoff = state.received;
   const data = await api(`/api/sessions/${encodeURIComponent(agent.id)}`);
   // `decisions`: the approvals asked for and their answers, shown on the tool cards.
-  const saved = { messages: data.history ?? [], decisions: data.decisions ?? [], cutoff };
+  const saved = { messages: data.history ?? [], entries: data.entries ?? [], decisions: data.decisions ?? [], cutoff };
   if (generation === state.generation) {
     applyMeta(agent, data.meta);
     if (!agent.title) {
@@ -958,6 +987,33 @@ export function compactAgent(agent) {
   if (send({ type: "compact", agent: agent.id })) toast(`Compacting the conversation of ${agent.label}`);
 }
 
+/** Where a conversation can go back to, on every branch. */
+export async function conversationPoints(agent) {
+  const data = await api(`/api/sessions/${encodeURIComponent(agent.id)}/tree`);
+  return data.points ?? [];
+}
+
+/** Continues the conversation after `entry` (null: from the start), on a new branch. */
+export async function rewindAgent(agent, entry) {
+  await request({ type: "rewind", agent: agent.id, entry });
+}
+
+/** Copies the conversation up to `entry` into a new tab; resolves with the copy's `agent` and `tab`. */
+export async function forkAgent(agent, entry) {
+  const reply = await request({ type: "fork", agent: agent.id, entry });
+  await waitForTab(reply.tab);
+  return reply;
+}
+
+/** Keeps a stopped response in the model's context or leaves it out; the latest one without `entry`. */
+export async function keepStopped(agent, keep, entry) {
+  try {
+    await request({ type: "keep_stopped", agent: agent.id, keep, ...(entry == null ? {} : { entry }) });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
 export function changeModel(agent, model) {
   if (!model || model === agent.model) return;
   if (!send({ type: "model", agent: agent.id, model })) return;
@@ -988,7 +1044,23 @@ export async function deleteSession(id) {
   invalidate("sidebar", "home");
 }
 
-// Workspace and tab commands
+// Sessions, workspaces and tabs. The protocol calls a session a workspace,
+// and a workspace one of its folders.
+
+/**
+ * Sets the model of new agents in the `workspace` or `session` in use, or
+ * everywhere else (`user`). `null` clears it.
+ */
+export async function setDefaultModel(scope, model) {
+  const message = { type: "default_model", model };
+  if (scope !== "user") message.workspace = state.workspace.id;
+  if (scope === "workspace") message.folder = currentTab().cwd;
+  try {
+    await request(message);
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
 
 export async function createWorkspace(name) {
   const reply = await request({ type: "workspace_create", ...(name ? { name } : {}) });
@@ -1049,10 +1121,12 @@ export async function renameTab(id, name) {
   await request({ type: "tab_rename", tab: id, name });
 }
 
-export function moveTab(id, index) {
+/** Moves a tab to where `target` is. */
+export function moveTab(id, target) {
   const tabs = state.workspace?.tabs ?? [];
   const from = tabs.findIndex((t) => t.id === id);
-  if (from < 0 || index < 0 || index >= tabs.length || index === from) return;
+  const index = tabs.findIndex((t) => t.id === target);
+  if (from < 0 || index < 0 || index === from) return;
   // Reorder locally right away; tabs_reordered confirms it.
   const [tab] = tabs.splice(from, 1);
   tabs.splice(index, 0, tab);

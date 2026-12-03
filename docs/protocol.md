@@ -96,7 +96,7 @@ The `ack` describes each attachment:
 | `workspace_open` | `workspace` (id, unique id prefix of 4+ characters, or name) | `workspace_opened` |
 | `workspace_rename` | `workspace`, `name` | `ack`; broadcasts `workspace_updated` |
 | `workspace_delete` | `workspace`; `force`? | `ack`; broadcasts `workspace_deleted`. Refused while its agents run unless `force`, which cancels them. Transcripts stay. |
-| `default_model` | `workspace`; `folder`? (a path); `model` (`provider/model` or `null`) | `ack`; broadcasts `workspace_updated`. The model of new agents in that folder, or in the whole workspace without one. `null` clears it. |
+| `default_model` | `workspace`?; `folder`? (a path in it); `model` (`provider/model` or `null`) | `ack`; broadcasts `workspace_updated`, or `models` without a `workspace`. The model of new agents in that folder, in the whole workspace without one, or wherever neither has its own. `null` clears it. |
 | `tab_create` | `cwd`; `name`?; `workspace`?; `model`?; `mode`?; `profile`?; `no_control`?; `reuse`? | `ack` with `tab` and `workspace`; broadcasts `tab_created` and `workspace_updated` first. The new tab becomes active, and its workspace (the connection's, created as `default` if there is none) becomes the connection's. With `reuse`, the tab last used on `cwd` is activated instead, if there is one. |
 | `tab_close` | `tab`; `force`? | `ack`; broadcasts `tab_closed`, `workspace_updated`. Refused while its agents run unless `force`. |
 | `tab_rename` | `tab`, `name` | `ack`; broadcasts `tab_updated` |

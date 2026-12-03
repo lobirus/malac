@@ -1,5 +1,5 @@
-// Workspaces and tabs: the workspace switcher, the tab bar, the folder
-// picker for new tabs and the file picker for prompt attachments.
+// Sessions, workspaces and tabs: the switcher, the tab bar, the folder picker
+// for new workspaces and the file picker for prompt attachments.
 
 import { baseName, byteSize, closePopover, confirmDialog, h, modal, plural, popover, promptDialog, relativeTime, setChildren, shortPath, toast } from "./dom.js";
 import { icon } from "./icons.js";
@@ -8,7 +8,9 @@ import {
   closeTab,
   createTab,
   createWorkspace,
+  currentTab,
   deleteWorkspace,
+  folderTabs,
   moveTab,
   navigate,
   openWorkspace,
@@ -37,10 +39,11 @@ export function markerPills(markers = []) {
 
 const STATUS_LABEL = { running: "Running", waiting: "Approval needed", completed: "Done", failed: "Failed", idle: "" };
 
-// Workspace switcher
+// Switcher
 
-export function workspaceButton() {
-  const ws = state.workspace;
+export function workspaceButton({ onOpenFolder }) {
+  const tab = currentTab();
+  const session = state.workspace?.name;
   const button = h(
     "button",
     {
@@ -48,100 +51,107 @@ export function workspaceButton() {
       type: "button",
       "aria-haspopup": "dialog",
       "aria-expanded": "false",
-      title: ws ? `Workspace ${ws.name}` : "Choose a workspace",
+      title: tab ? `${session} › ${tab.cwd}` : "Choose a session",
     },
     h(
       "span",
       { class: "workspace-button-text" },
-      h("span", { class: "workspace-kicker" }, "Workspace"),
-      h("span", { class: "workspace-name" }, ws?.name ?? "None"),
+      h("span", { class: "workspace-kicker" }, tab ? session : "Session"),
+      h("span", { class: "workspace-name" }, tab ? baseName(tab.cwd) || tab.cwd : session ?? "None"),
     ),
     icon("chevronDown", 14),
   );
   button.addEventListener("click", () => {
     if (button.getAttribute("aria-expanded") === "true") closePopover();
-    else openWorkspaceMenu(button);
+    else openWorkspaceMenu(button, { onOpenFolder });
   });
   return button;
 }
 
-export function openWorkspaceMenu(anchor) {
-  const list = h("ul", { class: "workspace-list", role: "list" });
-  const render = () => {
-    const items = [...state.workspaces].sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
-    setChildren(
-      list,
-      items.length
-        ? items.map((w) =>
-            h(
-              "li",
-              { class: `workspace-item${w.id === state.workspace?.id ? " current" : ""}` },
-              h(
-                "button",
-                {
-                  class: "workspace-open",
-                  type: "button",
-                  "aria-current": w.id === state.workspace?.id ? "true" : null,
-                  onclick: () => {
-                    handle.close();
-                    switchWorkspace(w.id);
-                  },
-                },
-                h("span", { class: "workspace-check" }, w.id === state.workspace?.id ? icon("check", 14) : null),
-                h("span", { class: "workspace-item-name" }, w.name),
-                h(
-                  "span",
-                  { class: "workspace-item-meta" },
-                  runningIn(w) ? [statusDot("running"), `${runningIn(w)} running · `] : null,
-                  plural(w.tabs, "tab"),
-                  " · ",
-                  relativeTime(w.updated),
-                ),
-              ),
-              h(
-                "button",
-                { class: "icon-button small", type: "button", "aria-label": `Rename workspace ${w.name}`, title: "Rename", onclick: () => (handle.close(), renameWorkspaceFlow(w)) },
-                icon("pencil", 14),
-              ),
-              h(
-                "button",
-                { class: "icon-button small danger-hover", type: "button", "aria-label": `Delete workspace ${w.name}`, title: "Delete", onclick: () => (handle.close(), deleteWorkspaceFlow(w)) },
-                icon("trash", 14),
-              ),
-            ),
-          )
-        : h("li", { class: "empty-note" }, "No workspaces yet."),
-    );
-  };
-  render();
+/** Sessions, last used first, each with its workspaces. */
+export function openWorkspaceMenu(anchor, { onOpenFolder }) {
   const panel = h(
     "div",
     { class: "workspace-menu" },
-    h("h2", { class: "popover-title" }, "Workspaces"),
-    h("p", { class: "popover-blurb" }, "A workspace is a set of tabs. Every client sees the same ones."),
-    list,
+    h("h2", { class: "popover-title" }, "Sessions"),
+    h("p", { class: "popover-blurb" }, "A session holds workspaces, one per folder, with their tabs. Every client sees the same ones."),
+    h(
+      "ul",
+      { class: "workspace-list", role: "list" },
+      state.workspaces.length ? sessionsByUse().map((w) => sessionItem(w, () => handle.close())) : h("li", { class: "empty-note" }, "No sessions yet."),
+    ),
     h(
       "div",
       { class: "popover-foot" },
-      h("button", { class: "button small", type: "button", onclick: () => (handle.close(), newWorkspaceFlow()) }, icon("plus", 14), "New workspace"),
+      h("button", { class: "button small", type: "button", onclick: () => (handle.close(), onOpenFolder()) }, icon("folder", 14), "Open folder"),
+      h("button", { class: "button small", type: "button", onclick: () => (handle.close(), newWorkspaceFlow()) }, icon("plus", 14), "New session"),
     ),
   );
   const handle = popover(anchor, panel, { className: "workspace-popover" });
-  panel.querySelector(".workspace-item.current .workspace-open, .workspace-open, button")?.focus();
+  panel.querySelector(".workspace-open[aria-current], .workspace-open, button")?.focus();
 }
 
-export async function switchWorkspace(id) {
-  if (id === state.workspace?.id) return;
+export function sessionsByUse() {
+  return [...state.workspaces].sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+}
+
+function sessionItem(w, close) {
+  const ours = w.id === state.workspace?.id;
+  const running = runningIn(w);
+  const place = (folder) => {
+    const current = ours && folder?.path === currentTab()?.cwd;
+    return h(
+      "li",
+      {},
+      h(
+        "button",
+        {
+          class: "workspace-open",
+          type: "button",
+          "aria-current": current ? "true" : null,
+          title: folder?.path,
+          onclick: () => {
+            close();
+            openPlace(w.id, folder?.active_tab);
+          },
+        },
+        h("span", { class: "workspace-check" }, current ? icon("check", 14) : null),
+        h("span", { class: "workspace-item-name" }, folder?.name ?? "No workspaces yet"),
+        folder ? h("span", { class: "workspace-item-meta" }, plural(folder.tabs, "tab"), " · ", shortPath(folder.path, 2)) : null,
+      ),
+    );
+  };
+  return h(
+    "li",
+    { class: "session-item" },
+    h(
+      "div",
+      { class: "session-item-head" },
+      h("span", { class: "session-item-name" }, w.name),
+      h("span", { class: "workspace-item-meta" }, running ? [statusDot("running"), `${running} running · `] : null, relativeTime(w.updated)),
+      h("button", { class: "icon-button small", type: "button", "aria-label": `Rename session ${w.name}`, title: "Rename", onclick: () => (close(), renameWorkspaceFlow(w)) }, icon("pencil", 14)),
+      h(
+        "button",
+        { class: "icon-button small danger-hover", type: "button", "aria-label": `Delete session ${w.name}`, title: "Delete", onclick: () => (close(), deleteWorkspaceFlow(w)) },
+        icon("trash", 14),
+      ),
+    ),
+    h("ul", { role: "list" }, w.folders?.length ? w.folders.map(place) : place(null)),
+  );
+}
+
+/** Goes to a session, and to one of its tabs. */
+export async function openPlace(session, tab) {
   try {
-    const view = await openWorkspace(id);
-    navigate(view.active_tab ? { name: "tab", tab: view.active_tab } : { name: "home" });
+    if (session !== state.workspace?.id) await openWorkspace(session);
+    navigate(tab ? { name: "tab", tab } : { name: "home" });
   } catch (error) {
     toast(error.message, "error");
   }
 }
 
 export async function newWorkspaceFlow() {
-  const name = await promptDialog({ title: "New workspace", label: "Name", placeholder: "e.g. release-2.0", confirm: "Create" });
+  const name = await promptDialog({ title: "New session", label: "Name", placeholder: "e.g. release-2.0", confirm: "Create" });
   if (!name) return;
   try {
     await createWorkspace(name);
@@ -152,7 +162,7 @@ export async function newWorkspaceFlow() {
 }
 
 export async function renameWorkspaceFlow(w) {
-  const name = await promptDialog({ title: "Rename workspace", label: "Name", value: w.name });
+  const name = await promptDialog({ title: "Rename session", label: "Name", value: w.name });
   if (!name || name === w.name) return;
   try {
     await renameWorkspace(w.id, name);
@@ -161,7 +171,7 @@ export async function renameWorkspaceFlow(w) {
   }
 }
 
-/** Agents working in a workspace: counted live for the shown one, from its summary otherwise. */
+/** Agents working in a session: counted live for the shown one, from its summary otherwise. */
 function runningIn(w) {
   if (w.id !== state.workspace?.id) return w.running ?? 0;
   return workspaceAgents().filter((a) => a.live && a.status === "running").length;
@@ -170,17 +180,17 @@ function runningIn(w) {
 export async function deleteWorkspaceFlow(w) {
   const running = runningIn(w);
   const ok = await confirmDialog({
-    title: `Delete workspace ${w.name}?`,
+    title: `Delete session ${w.name}?`,
     message: running
-      ? `${plural(running, "agent")} ${running === 1 ? "is" : "are"} working in it and will be stopped. Its tabs close; transcripts stay on disk.`
-      : "Its tabs close. Transcripts stay on disk and can be opened again from History.",
+      ? `${plural(running, "agent")} ${running === 1 ? "is" : "are"} working in it and will be stopped. Its tabs close; their conversations stay on disk.`
+      : "Its tabs close. Their conversations stay on disk and can be opened again from History.",
     confirm: running ? "Stop agents and delete" : "Delete",
     danger: true,
   });
   if (!ok) return;
   try {
     await deleteWorkspace(w.id, running > 0);
-    toast(`Deleted workspace ${w.name}`);
+    toast(`Deleted session ${w.name}`);
   } catch (error) {
     toast(error.message, "error");
   }
@@ -189,13 +199,13 @@ export async function deleteWorkspaceFlow(w) {
 // Tab bar
 
 /**
- * Tabs of the shown workspace. Arrow keys move focus, Enter opens,
+ * Tabs of the workspace in use. Arrow keys move focus, Enter opens,
  * Alt+Shift+arrows reorder, F2 renames, Delete closes; tabs can be dragged.
  */
 export function renderTabBar(host, { onNewTab }) {
-  const tabs = state.workspace?.tabs ?? [];
+  const tabs = folderTabs();
   const selected = state.route.name === "tab" ? state.tab : null;
-  const items = tabs.map((tab, index) => tabItem(tab, index, tab.id === state.tab, selected === tab.id));
+  const items = tabs.map((tab, index) => tabItem(tab, index, tabs, tab.id === state.tab, selected === tab.id));
   const strip = h("div", { class: "tab-strip", role: "tablist", "aria-label": "Tabs", "aria-orientation": "horizontal" }, items);
   strip.addEventListener("keydown", (event) => onTabKey(event, tabs));
   setChildren(
@@ -206,11 +216,11 @@ export function renderTabBar(host, { onNewTab }) {
   host.querySelector(".tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function tabItem(tab, index, current, shown) {
+function tabItem(tab, index, tabs, current, shown) {
   const status = tabStatus(tab);
   const agents = tabAgents(tab).length;
   const jobs = [...state.jobs.values()].filter((j) => j.tab === tab.id && j.status === "running").length;
-  const label = [tab.name, tab.cwd, STATUS_LABEL[status], plural(agents, "agent"), jobs ? plural(jobs, "job") : null].filter(Boolean).join(", ");
+  const label = [tab.name, STATUS_LABEL[status], plural(agents, "agent"), jobs ? plural(jobs, "job") : null].filter(Boolean).join(", ");
   const main = h(
     "button",
     {
@@ -220,14 +230,14 @@ function tabItem(tab, index, current, shown) {
       id: `tab-${tab.id}`,
       "aria-selected": String(current),
       tabindex: current ? "0" : "-1",
-      title: `${tab.name}\n${tab.cwd}`,
+      title: tab.name,
       "aria-label": label,
       dataset: { tab: tab.id },
       onclick: () => navigate({ name: "tab", tab: tab.id }),
       ondblclick: () => renameTabFlow(tab),
     },
     h("span", { class: `tab-status ${status}`, "aria-hidden": "true" }),
-    h("span", { class: "tab-text" }, h("span", { class: "tab-name" }, tab.name), h("span", { class: "tab-path" }, shortPath(tab.cwd, 2))),
+    h("span", { class: "tab-name" }, tab.name),
     agents ? h("span", { class: "tab-count", "aria-hidden": "true", title: plural(agents, "agent") }, String(agents)) : null,
   );
   const close = h(
@@ -255,12 +265,11 @@ function tabItem(tab, index, current, shown) {
     item.classList.remove("drop-before", "drop-after");
     if (!id || id === tab.id) return;
     event.preventDefault();
-    const tabs = state.workspace?.tabs ?? [];
     const from = tabs.findIndex((t) => t.id === id);
     const rect = item.getBoundingClientRect();
     let to = index + (event.clientX >= rect.left + rect.width / 2 ? 1 : 0);
     if (from < to) to -= 1;
-    moveTab(id, to);
+    moveTab(id, tabs[to]?.id);
   });
   return item;
 }
@@ -275,7 +284,7 @@ function onTabKey(event, tabs) {
     event.preventDefault();
     const to = index + (event.key === "ArrowRight" ? 1 : -1);
     if (to < 0 || to >= tabs.length) return;
-    moveTab(tab.id, to);
+    moveTab(tab.id, tabs[to].id);
     requestAnimationFrame(() => document.getElementById(`tab-${tab.id}`)?.focus());
   } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     event.preventDefault();
@@ -307,7 +316,7 @@ export async function closeTabFlow(tab) {
   if (running) {
     const ok = await confirmDialog({
       title: `Close ${tab.name}?`,
-      message: `${plural(running, "agent")} ${running === 1 ? "is" : "are"} working in this tab and will be stopped. Transcripts stay on disk.`,
+      message: `${plural(running, "agent")} ${running === 1 ? "is" : "are"} working in this tab and will be stopped. Their conversations stay on disk.`,
       confirm: "Stop agents and close",
       danger: true,
     });
@@ -508,7 +517,7 @@ export function openFolderPicker({ start } = {}) {
       h("label", { class: "fs-name-field" }, h("span", { class: "label" }, "Tab name"), nameInput),
     );
     const handle = modal({
-      title: "Open a folder in a new tab",
+      title: "Open a folder",
       body,
       className: "folder-modal",
       footer: [h("span", { class: "muted small modal-hint" }, "Ctrl+Enter opens the folder shown"), h("button", { class: "button", type: "button", onclick: () => handle.close(null) }, "Cancel"), openButton],
