@@ -54,7 +54,11 @@ sealed interface AgentEvent {
     data class ToolCallStreaming(val tool: String = "") : AgentEvent
 
     @Serializable
-    data class AssistantMessage(val message: Message) : AgentEvent
+    data class AssistantMessage(
+        val message: Message,
+        /** Its place in the transcript; null from older daemons. */
+        val entry: Int? = null,
+    ) : AgentEvent
 
     @Serializable
     data class ToolStarted(
@@ -105,6 +109,9 @@ sealed interface AgentEvent {
     @Serializable
     data class Compacted(val summary: String = "") : AgentEvent
 
+    /** The conversation continues from another point, or without a stopped response: load it again. */
+    data object HistoryChanged : AgentEvent
+
     @Serializable
     data class Notice(val level: Level = Level.Info, val message: String = "") : AgentEvent
 
@@ -138,6 +145,7 @@ internal object AgentEventSerializer : JsonContentPolymorphicSerializer<AgentEve
             "todos" -> AgentEvent.Todos.serializer()
             "usage" -> AgentEvent.UsageReport.serializer()
             "compacted" -> AgentEvent.Compacted.serializer()
+            "history_changed" -> UnknownSerializer(type) { AgentEvent.HistoryChanged }
             "notice" -> AgentEvent.Notice.serializer()
             "turn_finished" -> AgentEvent.TurnFinished.serializer()
             "agent_finished" -> AgentEvent.AgentFinished.serializer()

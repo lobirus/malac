@@ -3,6 +3,7 @@ package io.malac.core.net
 import io.malac.core.pairing.Paired
 import io.malac.core.pairing.PairingService
 import io.malac.core.protocol.Command
+import io.malac.core.protocol.ConversationTree
 import io.malac.core.protocol.DeviceList
 import io.malac.core.protocol.DeviceView
 import io.malac.core.protocol.Hello
@@ -63,6 +64,8 @@ class Download(val bytes: ByteArray, val mediaType: String)
 /** The daemon's REST API, for what the WebSocket does not carry and for background checks. */
 class DaemonApi(private val client: OkHttpClient, private val endpoint: Endpoint) {
     suspend fun session(id: String): SessionTranscript = get("api/sessions/$id", SessionTranscript.serializer())
+
+    suspend fun tree(id: String): ConversationTree = get("api/sessions/$id/tree", ConversationTree.serializer())
 
     suspend fun sessions(limit: Int = 50): List<SessionSummary> =
         get("api/sessions?limit=$limit", SessionList.serializer()).sessions

@@ -154,6 +154,10 @@ class ProtocolTest {
             decode(Command.Approve("r", Decision.AllowSession).encode()),
         )
         assertEquals(decode("""{"type":"prompt","text":"go","agent":"x"}"""), decode(Command.Prompt("go", agent = "x").encode()))
+        assertEquals(decode("""{"type":"rewind","agent":"x","entry":4}"""), decode(Command.Rewind("x", 4).encode()))
+        assertEquals(decode("""{"type":"rewind","agent":"x"}"""), decode(Command.Rewind("x", null).encode()), "the start")
+        assertEquals(decode("""{"type":"fork","agent":"x","entry":4}"""), decode(Command.Fork("x", 4).encode()))
+        assertEquals(decode("""{"type":"keep_stopped","agent":"x","keep":false,"entry":4}"""), decode(Command.KeepStopped("x", keep = false, entry = 4).encode()))
         assertEquals(decode("""{"type":"snapshot","workspace":"w"}"""), decode(Command.Resync("w").encode()))
         assertEquals(decode("""{"type":"snapshot"}"""), decode(Command.Resync().encode()))
         assertEquals(decode("""{"type":"job_list"}"""), decode(Command.JobList.encode()))

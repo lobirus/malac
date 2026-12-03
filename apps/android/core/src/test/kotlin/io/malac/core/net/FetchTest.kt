@@ -71,4 +71,18 @@ class FetchTest {
         assertEquals(screenshot.length, image.data.length)
         assertEquals("/api/sessions/a1", server.takeRequest().url.encodedPath)
     }
+
+    @Test
+    fun theTreeOffersPointsOfTheBranchInUse() = runBlocking {
+        val body = """{"points":[
+            {"entry":0,"kind":"prompt","text":"one","after":null,"parent":null,"current":true},
+            {"entry":1,"kind":"answer","text":"1","after":1,"parent":0,"current":true},
+            {"entry":2,"kind":"prompt","text":"two","after":1,"parent":1,"current":false},
+            {"entry":4,"kind":"prompt","text":"deux","after":1,"parent":1,"current":true}]}"""
+        server.enqueue(MockResponse.Builder().body(body).build())
+        val tree = api().tree("a1")
+        assertEquals("/api/sessions/a1/tree", server.takeRequest().url.encodedPath)
+        assertEquals(listOf("one", "deux"), tree.rewindPoints.map { it.text })
+        assertEquals(listOf(1, 4), tree.forkPoints.map { it.entry }, "there is nothing to fork at the start")
+    }
 }

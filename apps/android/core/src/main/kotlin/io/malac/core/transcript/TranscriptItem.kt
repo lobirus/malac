@@ -31,6 +31,9 @@ sealed interface TranscriptItem {
         val interrupted: Boolean = false,
     ) : TranscriptItem
 
+    /** The user stopped the response above it; [kept] says whether it stays in the model's context. */
+    data class Stopped(override val key: String, val entry: Int?, val kept: Boolean) : TranscriptItem
+
     data class Thinking(override val key: String, val text: String) : TranscriptItem
 
     /** Memories attached to a prompt by vector recall. */

@@ -3,7 +3,7 @@
     <string name="app_name">malac</string>
 
     <!-- Navigation -->
-    <string name="nav_workspaces">Workspaces</string>
+    <string name="nav_workspaces">Sessions</string>
     <string name="nav_approvals">Approvals</string>
     <string name="nav_jobs">Jobs</string>
     <string name="back">Back</string>
@@ -89,11 +89,11 @@
     <string name="voice_language_automatic">Automatic, or a code such as en</string>
     <string name="forget_body">This phone is unpaired on the daemon if it answers, and its token is deleted here. If the daemon cannot be reached, revoke the device on the computer with malac remote revoke.</string>
 
-    <!-- Workspaces and tabs -->
-    <string name="no_workspaces">No workspaces yet</string>
+    <!-- Sessions (workspaces in the protocol) and tabs -->
+    <string name="no_workspaces">No sessions yet</string>
     <string name="no_workspaces_body">Start malac in a project on the computer and it shows up here.</string>
     <string name="workspace_detail_running">%1$s · %2$d running</string>
-    <string name="no_tabs">This workspace has no tabs.</string>
+    <string name="no_tabs">This session has no tabs.</string>
     <string name="no_agents">No agents in this tab</string>
     <string name="no_agents_body">Start one with New agent.</string>
     <string name="new_agent">New agent</string>
@@ -106,6 +106,10 @@
     <string name="compacted">Conversation compacted</string>
     <string name="model_changed">Model changed to %1$s</string>
     <string name="interrupted">Interrupted</string>
+    <string name="stopped_kept">Stopped · kept in context</string>
+    <string name="stopped_removed">Stopped · removed from context</string>
+    <string name="stopped_remove">Remove</string>
+    <string name="stopped_put_back">Put back</string>
     <string name="plan">Plan</string>
     <string name="todo_done">done</string>
     <string name="todo_in_progress">in progress</string>
@@ -113,7 +117,7 @@
     <string name="task">Task</string>
     <string name="read_only">read-only</string>
     <string name="not_started">Not started</string>
-    <string name="open_transcript">Open transcript</string>
+    <string name="open_transcript">Open conversation</string>
     <string name="tool_pending">Queued</string>
     <string name="tool_denied">Denied</string>
     <string name="tool_skipped">Skipped</string>
@@ -133,9 +137,19 @@
     <string name="preparing_tool">Preparing %1$s</string>
     <string name="context_tokens">%1$s context</string>
     <string name="waiting_first_message">Waiting for the first message.</string>
-    <string name="no_messages">This session has no messages yet.</string>
-    <string name="history_failed">Could not load the saved transcript: %1$s</string>
+    <string name="no_messages">This conversation has no messages yet.</string>
+    <string name="history_failed">Could not load the conversation: %1$s</string>
     <string name="jump_to_latest">Jump to the latest message</string>
+
+    <!-- Going back in a conversation -->
+    <string name="conversation_actions">Conversation actions</string>
+    <string name="rewind">Rewind</string>
+    <string name="rewind_detail">Go back to before a prompt, to change it and send it again.</string>
+    <string name="fork">Fork</string>
+    <string name="fork_detail">Continue from an earlier point in a new tab.</string>
+    <string name="no_points">There is nothing to go back to yet.</string>
+    <string name="points_failed">Could not load the conversation’s points: %1$s</string>
+    <string name="point_answer">Answer</string>
 
     <!-- Images and files malac sent -->
     <string name="view_full_screen">View full screen</string>
@@ -200,7 +214,7 @@
     <string name="deny">Deny</string>
     <string name="approval_title">%1$s wants to run %2$s</string>
     <string name="no_approvals">Nothing to approve</string>
-    <string name="no_approvals_body">Requests from every workspace show up here.</string>
+    <string name="no_approvals_body">Requests from every session show up here.</string>
 
     <!-- Jobs -->
     <string name="no_jobs">No background jobs</string>

@@ -22,8 +22,9 @@ import io.malac.core.format.displayPath
 import io.malac.core.net.DaemonConnection
 import io.malac.core.protocol.Command
 import io.malac.core.state.DaemonState
+import io.malac.core.state.groupTabs
 
-/** The tabs of one workspace. The connection switches to it without changing the daemon's last used one. */
+/** The tabs of one session, under the folders they are open on. The connection switches to it without changing the daemon's last used one. */
 @Composable
 fun WorkspaceScreen(
     active: ActiveDaemon,
@@ -45,10 +46,12 @@ fun WorkspaceScreen(
             view == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             view.tabs.isEmpty() -> EmptyState(stringResource(R.string.no_tabs))
             else -> LazyColumn {
-                items(view.tabs, key = { it.id }) { tab ->
-                    val agents = pluralStringResource(R.plurals.agents, tab.agents.size, tab.agents.size)
-                    val detail = listOf(displayPath(tab.cwd, state.daemon?.userHome), agents, tab.mode.label()).joinToString(" · ")
-                    StatusRow(state.phase(tab), tab.name, detail, onClick = { onOpenTab(tab.id) })
+                for (group in groupTabs(view.tabs)) {
+                    item(key = group.path) { GroupHeader(group.name, displayPath(group.path, state.daemon?.userHome)) }
+                    items(group.tabs, key = { it.id }) { tab ->
+                        val agents = pluralStringResource(R.plurals.agents, tab.agents.size, tab.agents.size)
+                        StatusRow(state.phase(tab), tab.name, "$agents · ${tab.mode.label()}", onClick = { onOpenTab(tab.id) })
+                    }
                 }
             }
         }

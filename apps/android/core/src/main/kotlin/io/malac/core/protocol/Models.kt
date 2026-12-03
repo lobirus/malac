@@ -71,6 +71,15 @@ data class TabView(
     val snapshots: List<AgentView> = emptyList(),
 )
 
+/** A folder and the workspace's tabs open on it, which the user calls a workspace. */
+@Serializable
+data class FolderView(
+    val path: String,
+    /** The model set for its new agents. */
+    val model: String? = null,
+)
+
+/** What the user calls a session. */
 @Serializable
 data class WorkspaceSummary(
     val id: String,
@@ -79,6 +88,10 @@ data class WorkspaceSummary(
     @SerialName("active_tab") val activeTab: String? = null,
     /** Agents of this workspace working right now. */
     val running: Int = 0,
+    /** Empty from older daemons. */
+    val folders: List<FolderView> = emptyList(),
+    /** The model set for its new agents. */
+    val model: String? = null,
     val created: Timestamp? = null,
     val updated: Timestamp? = null,
 )
@@ -210,10 +223,34 @@ data class SessionMeta(
 data class SessionTranscript(
     val meta: SessionMeta,
     val history: List<Message> = emptyList(),
+    /** Each message's place in the transcript, parallel to [history]; empty from older daemons. */
+    val entries: List<Int> = emptyList(),
     val usage: Usage = Usage.Zero,
     /** The approvals asked for and their answers, in order; empty from older daemons. */
     val decisions: List<DecisionRecord> = emptyList(),
 )
+
+/** A place a conversation can go back to. */
+@Serializable
+data class ConversationPoint(
+    val entry: Int,
+    val kind: PointKind = PointKind.Answer,
+    val text: String = "",
+    /** The entry to continue after: the one before a prompt, else [entry]; null is the start. */
+    val after: Int? = null,
+    /** On the branch in use. */
+    val current: Boolean = false,
+)
+
+/** `GET /api/sessions/{id}/tree`: the points of every branch, oldest first. */
+@Serializable
+data class ConversationTree(val points: List<ConversationPoint> = emptyList()) {
+    /** The prompts of the branch in use: going back to before one lets it be changed and sent again. */
+    val rewindPoints: List<ConversationPoint> get() = points.filter { it.current && it.kind == PointKind.Prompt }
+
+    /** The points of the branch in use with something before them to copy. */
+    val forkPoints: List<ConversationPoint> get() = points.filter { it.current && it.after != null }
+}
 
 /** A tool call that waited for approval, and the user's answer. */
 @Serializable

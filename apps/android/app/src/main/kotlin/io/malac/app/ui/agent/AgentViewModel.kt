@@ -14,10 +14,9 @@ import io.malac.core.net.CommandException
 import io.malac.core.net.DaemonException
 import io.malac.core.protocol.Block
 import io.malac.core.protocol.Command
-import io.malac.core.protocol.DecisionRecord
-import io.malac.core.protocol.Message
 import io.malac.core.protocol.PendingApproval
 import io.malac.core.protocol.ServerMessage
+import io.malac.core.protocol.SessionTranscript
 import io.malac.core.state.DaemonState
 import io.malac.core.transcript.Draft
 import io.malac.core.transcript.Transcript
@@ -53,10 +52,9 @@ data class TranscriptUi(
  * keeps it a pure function of the daemon state.
  */
 class AgentViewModel(context: Context, private val active: ActiveDaemon, val agentId: String?) : ViewModel() {
-    /** A saved transcript, read after [cutoff]; [open] are the requests that were waiting then. */
+    /** A saved transcript, if there is one, read after [cutoff]; [open] are the requests that were waiting then. */
     private class History(
-        val messages: List<Message>,
-        val decisions: List<DecisionRecord>,
+        val saved: SessionTranscript?,
         val cutoff: Long,
         val open: List<PendingApproval>,
         val error: String?,
@@ -88,8 +86,12 @@ class AgentViewModel(context: Context, private val active: ActiveDaemon, val age
     init {
         if (agentId != null) {
             viewModelScope.launch {
-                // A snapshot clears the event logs, so the history is fetched again with a new cutoff.
-                active.connection.state.map { it.generation }.distinctUntilChanged().collectLatest { load(agentId) }
+                // A snapshot clears the event logs, and `history_changed` replaces what was saved:
+                // both need the history fetched again with a new cutoff.
+                active.connection.state
+                    .map { it.generation to it.agents[agentId]?.historyChanged }
+                    .distinctUntilChanged()
+                    .collectLatest { load(agentId) }
             }
             viewModelScope.launch {
                 // Live tool results show their images once the history has them, like the web UI.
@@ -110,13 +112,14 @@ class AgentViewModel(context: Context, private val active: ActiveDaemon, val age
         val state = active.connection.state.value
         val cutoff = state.lastSeq
         val open = state.pendingFor(agent)
-        history.value = try {
-            val saved = active.api.session(agent)
-            History(saved.history, saved.decisions, cutoff, open, null)
+        val loaded = try {
+            History(active.api.session(agent), cutoff, open, null)
         } catch (error: DaemonException) {
             // A brand-new agent may not have a saved transcript yet.
-            History(emptyList(), emptyList(), cutoff, open, error.message.takeUnless { error.status == 404 })
+            History(null, cutoff, open, error.message.takeUnless { error.status == 404 })
         }
+        // A slower, older request must not bring back what `history_changed` replaced.
+        history.update { current -> if (current != null && current.cutoff > cutoff) current else loaded }
     }
 
     private fun build(state: DaemonState, history: History?, outgoing: List<Pair<String, List<Block.Image>>>): TranscriptUi {
@@ -124,7 +127,7 @@ class AgentViewModel(context: Context, private val active: ActiveDaemon, val age
         history ?: return TranscriptUi(loading = true)
         val transcript = Transcript()
         outgoing.forEach { (text, images) -> transcript.expectImages(text, images) }
-        transcript.load(history.messages, history.decisions)
+        history.saved?.let { transcript.load(it.history, it.decisions, it.entries) }
         // Requests asked before the cutoff are answered after it: claimed first, the answer finds its row.
         transcript.claim(history.open)
         state.log(agent).filter { it.seq > history.cutoff }.forEach(transcript::apply)
@@ -146,6 +149,13 @@ class AgentViewModel(context: Context, private val active: ActiveDaemon, val age
         val value = prompt
         val inserted = insertDictation(value.text, value.selection.start, value.selection.end, spoken)
         prompt = TextFieldValue(inserted.text, TextRange(inserted.cursor))
+    }
+
+    /** Puts the prompt the conversation went back to before into the composer, unless something is being written there. */
+    fun rewound(text: String) {
+        // Its images stay behind; the prompt must not show them when it is sent again.
+        outgoing.value = emptyList()
+        if (prompt.text.isBlank()) prompt = TextFieldValue(text, TextRange(text.length))
     }
 
     override fun onCleared() {

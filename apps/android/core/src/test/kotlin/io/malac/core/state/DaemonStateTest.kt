@@ -3,12 +3,18 @@ package io.malac.core.state
 import io.malac.core.Fixtures
 import io.malac.core.protocol.AgentEvent
 import io.malac.core.protocol.AgentStatus
+import io.malac.core.protocol.FolderView
 import io.malac.core.protocol.MalacJson
 import io.malac.core.protocol.Mode
 import io.malac.core.protocol.ServerMessage
+import io.malac.core.protocol.TabOptions
+import io.malac.core.protocol.TabView
 import io.malac.core.protocol.TurnStatus
 import io.malac.core.protocol.VoiceFeature
 import io.malac.core.protocol.VoiceStatus
+import io.malac.core.protocol.WorkspaceSummary
+import io.malac.core.protocol.WorkspaceView
+import io.malac.core.protocol.decodeServerMessage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -207,5 +213,36 @@ class DaemonStateTest {
         assertEquals("openai/gpt-5", modelName("gateway/openai/gpt-5"))
         assertEquals("local", modelName("local"))
         assertTrue(groupModels(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun newAgentsGetTheNearestModel() {
+        val tab = TabView("t1", cwd = "/src/web", options = TabOptions(model = "a/tab"))
+        val summary = WorkspaceSummary("w", folders = listOf(FolderView("/src/web", model = "a/folder"), FolderView("/src/api")), model = "a/session")
+        val snapshot = ServerMessage.Snapshot(workspaces = listOf(summary), workspace = WorkspaceView("w", tabs = listOf(tab)), defaultModel = "a/default")
+        val state = DaemonState().reduce(snapshot).state
+        assertEquals("a/tab", state.newAgentModel(tab))
+        assertEquals("a/folder", state.newAgentModel(tab.copy(options = TabOptions())))
+        assertEquals("a/session", state.newAgentModel(TabView("t2", cwd = "/src/api")))
+
+        val older = DaemonState().reduce(snapshot.copy(workspaces = listOf(WorkspaceSummary("w")))).state
+        assertEquals("a/default", older.newAgentModel(TabView("t2", cwd = "/src/api")))
+    }
+
+    @Test
+    fun tabsAreGroupedByFolder() {
+        val tabs = listOf(TabView("t1", cwd = "/src/web"), TabView("t2", cwd = "/src/api"), TabView("t3", cwd = "/src/web"))
+        assertEquals(
+            listOf("web" to listOf("t1", "t3"), "api" to listOf("t2")),
+            groupTabs(tabs).map { group -> group.name to group.tabs.map { it.id } },
+        )
+    }
+
+    @Test
+    fun aChangedHistoryMarksItsAgent() {
+        val changed = decodeServerMessage("""{"type":"event","tab":"t","workspace":"w","envelope":{"agent":"a","seq":7,"at":"2026-12-03T10:00:00Z","type":"history_changed"}}""")
+        val (state, effects) = replay(listOf(changed))
+        assertEquals(7L, state.agents.getValue("a").historyChanged)
+        assertTrue(effects.isEmpty())
     }
 }

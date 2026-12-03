@@ -1,5 +1,6 @@
 package io.malac.core.state
 
+import io.malac.core.format.baseName
 import io.malac.core.format.firstLine
 import io.malac.core.format.truncate
 import io.malac.core.protocol.AgentEvent
@@ -96,6 +97,15 @@ data class DaemonState(
     fun reduce(message: ServerMessage): Reduction = Reducer(this).apply(message)
 
     // Queries
+
+    /** The model a new agent in [tab] gets unless the user picks one. */
+    fun newAgentModel(tab: TabView?): String? {
+        val session = workspaces.firstOrNull { it.id == workspace?.id }
+        return tab?.options?.model
+            ?: session?.folders?.firstOrNull { it.path == tab?.cwd }?.model
+            ?: session?.model
+            ?: defaultModel
+    }
 
     fun tab(id: String?): TabView? = workspace?.tabs?.firstOrNull { it.id == id }
 
@@ -243,7 +253,11 @@ private class Reducer(private var state: DaemonState) {
             agents = state.agents.mapValues { (_, agent) -> agent.copy(live = false) },
         )
         view?.tabs?.forEach { applyTab(it, view.id) }
-        if (view != null) upsertSummary(view.summary())
+        if (view != null) {
+            // The view lacks the models set for new agents, which only summaries carry.
+            val known = state.workspaces.firstOrNull { it.id == view.id }
+            upsertSummary(view.summary().copy(folders = known?.folders.orEmpty(), model = known?.model))
+        }
     }
 
     private fun upsertSummary(summary: WorkspaceSummary) {
@@ -421,6 +435,7 @@ private class Reducer(private var state: DaemonState) {
             is AgentEvent.ToolFinished -> agent.copy(running = agent.running - event.callId)
             is AgentEvent.UsageReport -> agent.copy(usage = event.total, contextTokens = event.contextTokens)
             is AgentEvent.Todos -> agent.copy(todos = event.items)
+            is AgentEvent.HistoryChanged -> agent.copy(historyChanged = envelope.seq)
             is AgentEvent.TurnFinished -> agent.copy(
                 status = event.status.agentStatus,
                 report = event.text,
@@ -482,6 +497,14 @@ internal fun cleanTitle(title: String?): String = title.orEmpty().takeUnless { i
 
 /** Drops a request locally, e.g. after the daemon said it was already answered. */
 fun DaemonState.withoutRequest(requestId: String): DaemonState = copy(pending = pending - requestId)
+
+/** What the user calls a workspace: a folder and a session's tabs open on it. */
+data class TabGroup(val path: String, val tabs: List<TabView>) {
+    val name: String get() = baseName(path)
+}
+
+/** [tabs] by folder, in the order the folders first appear. */
+fun groupTabs(tabs: List<TabView>): List<TabGroup> = tabs.groupBy { it.cwd }.map { (path, group) -> TabGroup(path, group) }
 
 /** One provider's models, as `provider/model` ids. */
 data class ModelGroup(val provider: String, val models: List<String>)

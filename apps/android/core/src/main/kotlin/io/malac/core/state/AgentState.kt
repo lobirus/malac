@@ -29,6 +29,8 @@ data class AgentState(
     /** Running tool calls: call id to "tool summary". */
     val running: Map<String, String> = emptyMap(),
     val turnStarted: Instant? = null,
+    /** The seq of its last `history_changed`; transcripts reload their history when it changes. */
+    val historyChanged: Long? = null,
 ) {
     /** The title for top-level agents, the label for subagents. */
     val displayName: String get() = if (parent == null && title.isNotEmpty()) title else label
@@ -36,7 +38,7 @@ data class AgentState(
     val isTopLevel: Boolean get() = parent == null
 }
 
-/** The status shown for an agent, a tab or a workspace. */
+/** The status shown for an agent, a tab or a session. */
 enum class Phase {
     AwaitingApproval,
     Running,

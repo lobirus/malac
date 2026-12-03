@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +28,28 @@ import io.malac.app.ui.components.phaseColor
 import io.malac.app.ui.label
 import io.malac.app.ui.theme.malac
 import io.malac.core.state.Phase
+
+/** The name and path of the folder whose tabs follow. */
+@Composable
+fun GroupHeader(name: String, path: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { heading() }
+            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.alignByBaseline())
+        Text(
+            path,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.malac.text3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.alignByBaseline(),
+        )
+    }
+}
 
 /**
  * A list row with a status dot: title, a detail line, and the status in words

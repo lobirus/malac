@@ -42,6 +42,16 @@ enum class Decision {
     @SerialName("deny") Deny,
 }
 
+/** What a [ConversationPoint] is. */
+@Serializable
+enum class PointKind {
+    @SerialName("prompt") Prompt,
+    @SerialName("answer") Answer,
+    /** Where a branch ends without an answer. */
+    @SerialName("stopped") Stopped,
+    @SerialName("compaction") Compaction,
+}
+
 @Serializable
 enum class JobStatus {
     @SerialName("running") Running,

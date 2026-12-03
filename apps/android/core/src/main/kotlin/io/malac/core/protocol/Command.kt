@@ -38,6 +38,21 @@ sealed interface Command {
     @SerialName("cancel")
     data class Cancel(val agent: String) : Command
 
+    /** Continues the conversation after [entry], or from its start, on a new branch. */
+    @Serializable
+    @SerialName("rewind")
+    data class Rewind(val agent: String, val entry: Int?) : Command
+
+    /** Copies the conversation up to [entry], or all of it, into a new one in a new tab on the same folder. */
+    @Serializable
+    @SerialName("fork")
+    data class Fork(val agent: String, val entry: Int?) : Command
+
+    /** Whether a response the user stopped, the latest without [entry], stays in the model's context. */
+    @Serializable
+    @SerialName("keep_stopped")
+    data class KeepStopped(val agent: String, val keep: Boolean, val entry: Int? = null) : Command
+
     @Serializable
     @SerialName("approve")
     data class Approve(@SerialName("request_id") val requestId: String, val decision: Decision) : Command

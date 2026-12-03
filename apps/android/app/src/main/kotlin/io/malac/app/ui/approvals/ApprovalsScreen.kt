@@ -30,7 +30,7 @@ import io.malac.core.protocol.PendingApproval
 import io.malac.core.state.DaemonState
 
 /**
- * Every request waiting for an answer, from every workspace. A request
+ * Every request waiting for an answer, from every session. A request
  * leaves the list as soon as any client answers it.
  */
 @Composable

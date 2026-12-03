@@ -46,10 +46,10 @@ class Transcript {
 
     private data class Turn(val started: Instant, val usage: Usage = Usage.Zero, val context: Long = 0)
 
-    /** The saved history from `GET /api/sessions/{id}`, with the answers to its approvals. */
-    fun load(history: List<Message>, decisions: List<DecisionRecord> = emptyList()) {
-        for (message in history) {
-            if (message.role == Role.User) userBlocks(message.content) else assistantBlocks(message.content, null)
+    /** The saved history from `GET /api/sessions/{id}`, with the answers to its approvals and its messages' [entries]. */
+    fun load(history: List<Message>, decisions: List<DecisionRecord> = emptyList(), entries: List<Int> = emptyList()) {
+        history.forEachIndexed { index, message ->
+            if (message.role == Role.User) userBlocks(message.content) else assistantMessage(message, entries.getOrNull(index), null)
         }
         decisions.forEach(::decided)
     }
@@ -72,7 +72,7 @@ class Transcript {
             is AgentEvent.ToolCallStreaming -> draft = (draft ?: Draft()).copy(preparingTool = event.tool)
             is AgentEvent.AssistantMessage -> {
                 draft = null
-                assistantBlocks(event.message.content, at)
+                assistantMessage(event.message, event.entry, at)
             }
             is AgentEvent.ToolStarted -> updateTool(event.callId) {
                 if (it.state == ToolState.Pending) it.copy(state = ToolState.Running, at = at) else it.copy(at = at)
@@ -142,6 +142,11 @@ class Transcript {
         if (text.isNotEmpty() || images.isNotEmpty() || attachments.isNotEmpty()) {
             userMessage(text.joinToString("\n"), images, null, attachments)
         }
+    }
+
+    private fun assistantMessage(message: Message, entry: Int?, at: Instant?) {
+        assistantBlocks(message.content, at)
+        message.stopped?.let { append(TranscriptItem.Stopped(nextKey(), entry, kept = it)) }
     }
 
     private fun assistantBlocks(blocks: List<Block>, at: Instant?) {

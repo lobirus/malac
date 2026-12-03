@@ -19,6 +19,8 @@ enum class Role {
 data class Message(
     val role: Role = Role.User,
     val content: List<Block> = emptyList(),
+    /** Set on a response the user stopped: whether what was ready of it stays in the model's context. */
+    val stopped: Boolean? = null,
 ) {
     /** Concatenated text blocks, ignoring thinking and tool traffic. */
     val text: String get() = content.filterIsInstance<Block.Text>().joinToString("\n") { it.text }

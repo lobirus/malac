@@ -49,6 +49,7 @@ import io.malac.core.format.firstLine
 import io.malac.core.format.truncate
 import io.malac.core.net.DaemonConnection
 import io.malac.core.protocol.Command
+import io.malac.core.protocol.ServerMessage
 import io.malac.core.state.DaemonState
 import io.malac.core.state.Phase
 import io.malac.core.transcript.TranscriptItem
@@ -79,9 +80,11 @@ fun AgentScreen(
     val agent = agentId?.let { state.agents[it] }
     val tab = agent?.let { state.tabOf(it.id) } ?: state.tab(newInTab)
     val phase = agent?.let { state.phase(it) }
+    val running = phase == Phase.Running || phase == Phase.AwaitingApproval
     val online = status == DaemonConnection.Status.Online
     val microphone = rememberMicrophoneAccess()
     MicrophoneAccessDialogs(microphone)
+    var branch by remember { mutableStateOf<Branch?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar(
@@ -94,6 +97,9 @@ fun AgentScreen(
                         Icon(painterResource(R.drawable.ic_headset), contentDescription = stringResource(R.string.talk_mode))
                     }
                 }
+                if (online && agentId != null && agent?.isTopLevel != false) {
+                    ConversationMenu(running, onPick = { branch = it })
+                }
             },
         )
         ConnectionBanner(status, state.shutdownReason, active.connection::reconnectNow)
@@ -105,15 +111,15 @@ fun AgentScreen(
                     agent?.displayName.orEmpty(),
                     stringResource(if (agent?.live == true) R.string.waiting_first_message else R.string.no_messages),
                 )
-                else -> TranscriptList(transcript, state, agent?.cwd, active, commands, onOpenAgent)
+                else -> TranscriptList(transcript, state, agentId, agent?.cwd, canEdit = online && !running, active, commands, onOpenAgent)
             }
         }
         Composer(
             viewModel = viewModel,
             models = state.models,
-            model = if (agent != null) agent.model else viewModel.newAgentModel ?: tab?.options?.model ?: state.defaultModel,
+            model = if (agent != null) agent.model else viewModel.newAgentModel ?: state.newAgentModel(tab),
             mode = tab?.mode,
-            running = phase == Phase.Running || phase == Phase.AwaitingApproval,
+            running = running,
             // A saved agent of another workspace is not in the state, but prompting it resumes it.
             enabled = online && (agentId != null || tab != null),
             dictate = state.voice?.dictation?.ready == true,
@@ -130,6 +136,25 @@ fun AgentScreen(
             onError = commands::report,
         )
     }
+
+    val picking = branch
+    if (agentId != null && picking != null) {
+        BranchSheet(
+            branch = picking,
+            agentId = agentId,
+            api = active.api,
+            onPick = { point ->
+                branch = null
+                when (picking) {
+                    Branch.Rewind -> commands.send(Command.Rewind(agentId, point.after)) { viewModel.rewound(point.text) }
+                    Branch.Fork -> commands.send(Command.Fork(agentId, point.after)) { reply ->
+                        (reply as? ServerMessage.Ack)?.agent?.let(onOpenAgent)
+                    }
+                }
+            },
+            onDismiss = { branch = null },
+        )
+    }
 }
 
 /** Far enough to reach the end of the last row, however long it is. */
@@ -139,7 +164,9 @@ private const val TO_END = 1_000_000f
 private fun TranscriptList(
     transcript: TranscriptUi,
     state: DaemonState,
+    agentId: String,
     cwd: String?,
+    canEdit: Boolean,
     active: ActiveDaemon,
     commands: Commands,
     onOpenAgent: (String) -> Unit,
@@ -170,7 +197,7 @@ private fun TranscriptList(
                 item(key = "error") { EventLine(stringResource(R.string.history_failed, error)) }
             }
             items(transcript.items, key = { it.key }, contentType = { it::class }) { item ->
-                TranscriptRow(item, state, cwd, active.files, commands, onOpenAgent)
+                TranscriptRow(item, state, agentId, cwd, canEdit, active.files, commands, onOpenAgent)
             }
             transcript.draft?.let { draft ->
                 item(key = "draft") { DraftRow(draft) }
@@ -199,7 +226,9 @@ private fun TranscriptList(
 private fun TranscriptRow(
     item: TranscriptItem,
     state: DaemonState,
+    agentId: String,
     cwd: String?,
+    canEdit: Boolean,
     files: SharedFileStore,
     commands: Commands,
     onOpenAgent: (String) -> Unit,
@@ -209,6 +238,9 @@ private fun TranscriptRow(
         when (item) {
             is TranscriptItem.User -> UserRow(item)
             is TranscriptItem.Assistant -> AssistantRow(item)
+            is TranscriptItem.Stopped -> StoppedRow(item.kept, enabled = canEdit) { keep ->
+                commands.send(Command.KeepStopped(agentId, keep, item.entry))
+            }
             is TranscriptItem.Thinking -> Disclosure(stringResource(R.string.thinking), firstLineOf(item.text), item.text)
             is TranscriptItem.Recalled -> Disclosure(stringResource(R.string.recalled_memories), firstLineOf(item.text), item.text)
             is TranscriptItem.Tool -> {

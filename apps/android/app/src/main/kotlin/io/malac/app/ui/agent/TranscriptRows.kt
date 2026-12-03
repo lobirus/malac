@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +103,17 @@ fun AssistantRow(item: TranscriptItem.Assistant) {
         MarkdownText(item.markdown)
         if (item.interrupted) {
             Text(stringResource(R.string.interrupted), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.malac.text3)
+        }
+    }
+}
+
+/** Where the user stopped a response, with a way to leave it out of the model's context or put it back. */
+@Composable
+fun StoppedRow(kept: Boolean, enabled: Boolean, onKeep: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        EventLine(stringResource(if (kept) R.string.stopped_kept else R.string.stopped_removed))
+        TextButton(onClick = { onKeep(!kept) }, enabled = enabled) {
+            Text(stringResource(if (kept) R.string.stopped_remove else R.string.stopped_put_back), style = MaterialTheme.typography.labelMedium)
         }
     }
 }

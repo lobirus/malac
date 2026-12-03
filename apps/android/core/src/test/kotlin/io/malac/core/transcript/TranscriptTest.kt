@@ -307,4 +307,27 @@ class TranscriptTest {
         assertEquals(5L, imagesSavedAt(log, cutoff = 0))
         assertNull(imagesSavedAt(log, cutoff = 5), "the history fetched after it has them")
     }
+
+    @Test
+    fun stoppedResponsesSayWhetherTheyStayInContext() {
+        val saved = MalacJson.decodeFromString(
+            SessionTranscript.serializer(),
+            """{"meta":{"id":"a"},"entries":[3,4,7],"history":[
+                {"role":"user","content":[{"type":"text","text":"go"}]},
+                {"role":"assistant","content":[{"type":"text","text":"Let me"}],"stopped":false},
+                {"role":"assistant","content":[{"type":"text","text":"Done"}]}]}""",
+        )
+        val transcript = Transcript().apply { load(saved.history, saved.decisions, saved.entries) }
+        assertEquals(listOf("User", "Assistant", "Stopped", "Assistant"), transcript.items.map { it::class.simpleName })
+        val removed = transcript.items.only<TranscriptItem.Stopped>().single()
+        assertEquals(4 to false, removed.entry to removed.kept)
+
+        val event = MalacJson.decodeFromString(
+            AgentEvent.serializer(),
+            """{"type":"assistant_message","entry":9,"message":{"role":"assistant","content":[{"type":"text","text":"I was"}],"stopped":true}}""",
+        )
+        transcript.apply(Envelope("a", 1, Instant.parse("2026-12-03T10:00:00Z"), event))
+        val kept = assertIs<TranscriptItem.Stopped>(transcript.items.last())
+        assertEquals(9 to true, kept.entry to kept.kept)
+    }
 }
