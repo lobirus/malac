@@ -46,7 +46,7 @@ Prompts can carry attachments (`attach.rs`): text files become a fenced block, i
 
 `bash` with `background: true` starts a job: a shell in its own process group whose output goes to `~/.malac/jobs/<id>.log`, with its record (command, directory, pid, start and end, exit code, the agent) in `<id>.json` next to it. The job table publishes `started` and `finished` on its own channel, since jobs outlive agents and the process that started them. `job_list`, `job_output` and `job_kill` (an `Execute` tool) give agents control over them. When the daemon starts it restores the records: jobs whose process group is gone are marked finished with status `unknown`, live ones are watched until they end, and finished jobs older than a week are deleted.
 
-Every agent writes an append-only JSONL transcript to `~/.malac/sessions/<id>.jsonl` (metadata, messages, usage, compaction summaries). Resuming replays it from the last compaction.
+Every agent writes an append-only JSONL transcript to `~/.malac/sessions/<id>.jsonl` (metadata, messages, usage, compaction summaries). It is a tree (`tree.rs`): going back appends a record that moves the head, what follows starts a new branch, and nothing is rewritten. Resuming replays the branch in use from its last compaction.
 
 ## Events
 
@@ -58,6 +58,8 @@ Everything an agent does is an `Event` on the broadcast `EventBus`, wrapped in a
 
 - OpenAI-compatible chat completions (`provider/openai.rs`): OpenAI, LiteLLM, vLLM, Ollama, OpenRouter, Together, ... Reasoning arrives as `reasoning_content`/`reasoning`. Images returned by tools are re-sent in a user message, since tool messages cannot carry images.
 - Anthropic Messages (`provider/anthropic.rs`), with prompt caching on the system prompt, tools and the latest turn, and signed thinking blocks replayed as required.
+
+Providers and local servers cache a request's beginning, so it stays the same from one request to the next: the system prompt and tools are built once per agent, with what changes least first. What does change (date, git branch, permission mode, plugins' session context) travels in the user messages as a `<session-context>` block, sent again only when it differs. Old images are dropped several at a time, not one per request. Anthropic requests mark the cache points and OpenAI ones name the conversation (`prompt_cache_key`).
 
 For models marked `vision = false`, images are replaced by descriptions written by `vision_model` before the request is sent.
 

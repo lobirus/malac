@@ -18,7 +18,7 @@ See [`examples/config.toml`](../examples/config.toml) for a complete example.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `model` | first provider with a key | Main model, `provider/model` |
+| `model` | first provider with a key | Main model, `provider/model`. A model picked since in a front end, or set for a workspace or session (`/model workspace`, `/model session`), comes first |
 | `small_model` | `model` | Used for compaction summaries |
 | `vision_model` | none | Describes images for models with `vision = false` |
 | `mode` | `"ask"` | `ask`, `edits` or `autopilot` |
@@ -146,6 +146,7 @@ What a session knows about its project before the first prompt. `malac context` 
 |---|---|---|
 | `instruction_files` | `[]` | More instruction files, after the standard ones: relative to the project root, or absolute or `~/…` in the user config. A project config may name only files inside the project |
 | `max_instruction_chars` | `40000` | Characters of instruction files in the system prompt, all together |
+| `keep_stopped` | `true` | Keep what was ready of a response you stopped, thinking included, in the context. Each one can be switched in place |
 | `docs` | `true` | List the project's Markdown docs (path, title, first sentence) in the prompt |
 | `index` | `true` | Keep `.malac/index.md`, the structural index, in a repository |
 | `index_max_files` | `5000` | Files whose symbols the index lists |

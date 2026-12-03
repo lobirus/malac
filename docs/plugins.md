@@ -66,7 +66,7 @@ Hooks use Claude Code's format. Each is a shell command (or `command` plus `args
 
 | Event | When | What its output does |
 |---|---|---|
-| `SessionStart` | before the first request of a session (`source`: `startup` or `resume`) | stdout, or `hookSpecificOutput.additionalContext`, is added to the system prompt |
+| `SessionStart` | before the first request of a session (`source`: `startup` or `resume`) | stdout, or `hookSpecificOutput.additionalContext`, is added to the conversation, ahead of the prompt |
 | `SubagentStart` | the same, for subagents (`agent_type`) | the same |
 | `UserPromptSubmit` | each prompt (`prompt`) | stdout or `additionalContext` is added to the prompt; exit code 2 (reason on stderr) or `{"decision": "block", "reason": …}` refuses it |
 | `PreToolUse` | before a tool call (`tool_name`, `tool_input`) | exit code 2 or `permissionDecision: "deny"` blocks the call and tells the agent why; `"ask"` makes it ask the user even where the permission mode would allow it; `"allow"` skips the question; `updatedInput` replaces the input. Deny rules in `[permissions]` still win |

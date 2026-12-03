@@ -27,11 +27,14 @@ A file can outlive a crashed daemon, so a client treats the daemon as running on
 
 | Thing | Id | What it is |
 |---|---|---|
-| Workspace | UUIDv7 | A set of tabs, what the user calls a session. Stored in `~/.malac/workspaces/<id>.json`; `~/.malac/state.json` names the last one used. |
-| Tab | UUIDv7 | A project: a directory with its own runtime (config, instructions, tools) and the top-level agents working in it. |
-| Agent | UUIDv7 | A conversation, with a transcript in `~/.malac/sessions/<id>.jsonl`. Subagents have a `parent`. |
+| Workspace | UUIDv7 | What the user calls a **session**: a set of tabs. Stored in `~/.malac/workspaces/<id>.json`; `~/.malac/state.json` names the last one used. |
+| Folder | its path | What the user calls a **workspace**: a directory and the workspace's tabs open on it (those with the same `cwd`). |
+| Tab | UUIDv7 | A **tab**: its own runtime (config, instructions, tools) on a directory, and the top-level agents working in it. |
+| Agent | UUIDv7 | A **conversation**, with a transcript in `~/.malac/sessions/<id>.jsonl`. Subagents have a `parent`. |
 | Job | 8 hex digits | A background process an agent started (`bash` with `background: true`). Stored in `~/.malac/jobs/<id>.json` with its log. |
 | Permission request | UUIDv7 | A tool call waiting for approval. |
+
+The names differ because the wire's are older: apps already installed use them. Front ends show sessions, the workspaces in each and the tabs of one workspace at a time, and say conversation for a saved transcript.
 
 Tabs load lazily: a tab's runtime is built (configuration read, MCP servers connected) the first time an agent in it is prompted, started or opened. After a daemon restart every agent is a saved session (`live: false`) until it is prompted, which resumes it from its transcript.
 
@@ -61,6 +64,9 @@ A command is a JSON object whose `type` names it. `client_ref` is optional; when
 | `agent_activate` | `tab`, `agent` | `ack` |
 | `agent_close` | `tab`, `agent` | `ack`; broadcasts `tab_updated`. Takes the agent out of the tab, cancelling it and its subagents if they run, and unloads it. Its transcript stays, so `agent_open` brings it back. |
 | `cancel` | `agent` | none. Cancels its turn and its subagents'. |
+| `rewind` | `agent`; `entry` (`null`: the start) | `ack`; the agent publishes `history_changed`. Continues the conversation after that entry, on a new branch. Refused while the agent works. |
+| `fork` | `agent`; `entry`? (default: where the conversation is) | `ack` with the copy's `agent` and `tab`. Copies the conversation up to that entry into a new one, in a new tab on the same folder. |
+| `keep_stopped` | `agent`; `keep`; `entry`? (default: the latest stopped response) | `ack`; the agent publishes `history_changed`. Whether a response the user stopped stays in the model's context. |
 | `approve` | `request_id`; `decision`: `allow`, `allow_session` or `deny` | none, or `error` when the request was already answered |
 | `mode` | `mode`: `ask`, `edits` or `autopilot`; `tab`? | none; broadcasts `mode`. Without `tab`, every tab of the connection's workspace. |
 | `model` | `agent`, `model` (`provider/model`) | none |
@@ -90,7 +96,8 @@ The `ack` describes each attachment:
 | `workspace_open` | `workspace` (id, unique id prefix of 4+ characters, or name) | `workspace_opened` |
 | `workspace_rename` | `workspace`, `name` | `ack`; broadcasts `workspace_updated` |
 | `workspace_delete` | `workspace`; `force`? | `ack`; broadcasts `workspace_deleted`. Refused while its agents run unless `force`, which cancels them. Transcripts stay. |
-| `tab_create` | `cwd`; `name`?; `workspace`?; `model`?; `mode`?; `profile`?; `no_control`?; `reuse`? | `ack` with `tab` and `workspace`; broadcasts `tab_created` and `workspace_updated` first. The new tab becomes active, and its workspace (the connection's, created as `default` if there is none) becomes the connection's. With `reuse`, an existing tab for `cwd` is activated instead. |
+| `default_model` | `workspace`; `folder`? (a path); `model` (`provider/model` or `null`) | `ack`; broadcasts `workspace_updated`. The model of new agents in that folder, or in the whole workspace without one. `null` clears it. |
+| `tab_create` | `cwd`; `name`?; `workspace`?; `model`?; `mode`?; `profile`?; `no_control`?; `reuse`? | `ack` with `tab` and `workspace`; broadcasts `tab_created` and `workspace_updated` first. The new tab becomes active, and its workspace (the connection's, created as `default` if there is none) becomes the connection's. With `reuse`, the tab last used on `cwd` is activated instead, if there is one. |
 | `tab_close` | `tab`; `force`? | `ack`; broadcasts `tab_closed`, `workspace_updated`. Refused while its agents run unless `force`. |
 | `tab_rename` | `tab`, `name` | `ack`; broadcasts `tab_updated` |
 | `tab_move` | `tab`, `index` | `ack`; broadcasts `tabs_reordered` |
@@ -107,16 +114,19 @@ Opening or creating a workspace makes it the connection's workspace (used for `p
 
 | Field | Meaning |
 |---|---|
-| `workspace` | `"last"` (default; the last used workspace, created as `default` the first time), `"new"` (`-n`) or `{"open": "<name or id>"}` (`-w`) |
-| `cwd` | The directory for a new tab |
+| `workspace` | `"last"` (default; the last used workspace, created as `default` the first time), `"new"` (`-N`) or `{"open": "<name or id>"}` (`-s`) |
+| `folder` | One of its folders, by name or path (`-w`); a path needs no tabs yet |
+| `tab` | A tab by name, id or its number in the folder (`-t`) |
+| `new_tab` | Open a new tab, in the folder last used unless `folder` names one (`-n`) |
+| `cwd` | The directory the command ran in: a new tab's, unless the fields above say otherwise |
 | `name` | The new tab's name, or the new workspace's with `"new"`. Tab names default to the directory plus the prompt's first words. |
 | `session` | Attach this session (`-r`) in the tab that holds it, else in a tab for its directory |
 | `continue_last` | Attach the latest session started in `cwd` (`-c`) |
-| `prompt` | Open a new tab for `cwd` and run this in a new agent there |
+| `prompt` | Run this in a new agent, in a new tab for `cwd`; with `tab`, in that tab's agent |
 | `attachments` | As for `prompt` |
 | `model`, `mode`, `profile`, `no_control` | Options for a new tab; `mode` also applies to an existing one |
 
-Without `session`, `continue_last` or `prompt`, it resumes the workspace's active tab, adding a tab for `cwd` when the workspace has none (or when `name` is given). The reply:
+Without `session`, `continue_last` or `prompt`, it resumes the tab last used, in `folder` if given, adding one when there is none (or when `name` is given). A `folder` or `tab` the workspace does not have is looked for in the others, unless `workspace` names one. The reply:
 
 ```json
 { "type": "launched", "client_ref": "c1", "workspace": { …WorkspaceView… },
@@ -173,7 +183,9 @@ Every agent event, tagged with its tab:
   "envelope": { "agent": "01a17456-…", "seq": 412, "at": "…", "type": "text_delta", "text": "Done" } }
 ```
 
-The envelope is the runtime's event (`crates/malac-core/src/event.rs`): `agent_started`, `model_changed`, `user_message`, `text_delta`, `thinking_delta`, `tool_call_streaming`, `assistant_message`, `tool_started`, `tool_finished`, `permission_requested`, `permission_resolved`, `todos`, `usage`, `compacted`, `notice`, `turn_finished`, `agent_finished`. `seq` increases across all tabs. Update notices (`update`) come with `tab: null`.
+The envelope is the runtime's event (`crates/malac-core/src/event.rs`): `agent_started`, `model_changed`, `user_message`, `text_delta`, `thinking_delta`, `tool_call_streaming`, `assistant_message`, `tool_started`, `tool_finished`, `permission_requested`, `permission_resolved`, `todos`, `usage`, `compacted`, `history_changed`, `notice`, `turn_finished`, `agent_finished`. `seq` increases across all tabs. Update notices (`update`) come with `tab: null`.
+
+`assistant_message` has the message's `entry`, its place in the transcript. A message with `stopped` is one the user stopped: `true` while what was ready of it, thinking included, stays in the model's context, `false` once it is left out. Show where it stopped with a way to switch that (`keep_stopped`). After `history_changed`, load the conversation again with `GET /api/sessions/{id}`.
 
 Approvals: `permission_requested` reaches every client; any of them may answer with `approve`, the first answer wins, and `permission_resolved` tells everyone it is settled: `allowed`, `decision` (`allow`, `allow_session` or `deny`) and `by`, where it was answered (a paired device's name, `this computer` for the daemon's own machine, `talk mode`). A client that connects later finds open requests in `snapshot.pending`. The answer is kept with the session: `GET /api/sessions/{id}` lists `decisions`, so a reopened transcript shows them too. Show it on the tool card, such as "Allowed · Pixel 9" or "Denied · this computer", so the history says what the user decided.
 
@@ -223,7 +235,9 @@ Agent status changes arrive as events, not as `tab_updated`; a client keeps agen
 
 ### Types
 
-**WorkspaceSummary** `{id, name, tabs: number, active_tab, running: agents working now, created, updated}`
+**WorkspaceSummary** `{id, name, tabs: number, active_tab, running: agents working now, folders: [FolderView], model?, created, updated}`. `model` is the one set for its new agents.
+
+**FolderView** `{path, name, tabs: number, active_tab: the tab last used there, model?}`
 
 **WorkspaceView** `{id, name, active_tab, created, updated, tabs: [TabView]}`
 
@@ -298,7 +312,8 @@ All under a token except `GET /api/hello` and `POST /api/pair`. JSON in and out;
 | `GET /api/files?path=` | Every file below a directory for `@` pickers: `{root, files, truncated}`. `files` are paths relative to `root`, sorted, with hidden files and what `.gitignore` excludes left out (inside and outside repositories), at most 50,000 (`truncated` says when there were more). `path` and its limits are as for `/api/fs`. |
 | `GET /api/fs?path=&hidden=&files=` | A directory's contents for folder and file pickers: `{path, parent, root, markers, entries: [{name, path, kind, size?, markers}], truncated}`. Entries are its subdirectories (`kind: "directory"`) and, with `files=true`, its files (`kind: "file"`, `size` in bytes) after them. `markers` names what a directory holds among `.git`, `.malac`, `AGENTS.md`, `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`. `path` is absolute, `~/…` or relative to the root; only what is below `daemon.browse_root` (default: the home directory) is listed, at most 1000 entries. `hidden=true` includes dot entries. |
 | `GET /api/sessions?cwd=&limit=&subagents=` | Saved sessions, newest first: `{sessions: [{id, label, parent, cwd, model, created, title, updated}]}`. `cwd` keeps those started in that directory; `limit` defaults to 50; `subagents=true` includes subagent sessions. `title` is the first prompt's typed text. Clients use this rather than reading `~/.malac/sessions`, so it works with a daemon on another machine. |
-| `GET /api/sessions/{id}`, `DELETE /api/sessions/{id}` | A transcript (`meta`, `history`, `usage`, `decisions`: `[{call_id, tool, summary, decision, by, at}]`, the approvals asked for and their answers); deleting also removes it from its tabs |
+| `GET /api/sessions/{id}`, `DELETE /api/sessions/{id}` | A transcript (`meta`, `history`, `entries`: each message's place in the transcript, `usage`, `decisions`: `[{call_id, tool, summary, decision, by, at}]`, the approvals asked for and their answers); deleting also removes it from its tabs |
+| `GET /api/sessions/{id}/tree` | The places a conversation can go back to, on every branch: `{points: [{entry, kind, text, after, parent, current}]}`, oldest first. `kind` is `prompt`, `answer`, `stopped` or `compaction`. `after` is the entry to pass to `rewind` or `fork`: the one before a prompt (`null` at the start, where there is nothing to fork), so its `text` can be changed and sent again, else the point itself. `parent` is the point before it, and `current` says it is on the branch in use. |
 | `GET /api/usage?days=` | Token and cost totals from the session transcripts, see [below](#usage). Read-only. |
 | `GET /api/state` | The original web UI's state: the active tab's `cwd`, `mode`, `models` and `servers`, every live agent, recent sessions, pending requests |
 | `/api/settings`, `/api/models`, `/api/tools`, `/api/memory`, `/api/update`, `/api/providers/{name}/key` | Settings, as before. They act on the active tab's runtime; `POST /api/settings/apply` reloads idle tabs. `GET /api/settings` includes `context`, a ContextReport. |
@@ -471,7 +486,7 @@ while let Some(message) = events.recv().await {
 
 - `client::running()` returns the live daemon's `DaemonFile`, if any; `client::ensure_daemon(&ServeArgs)` starts one first; `Client::connect(&file)` connects; `Client::connect_or_start` does all three.
 - `Client::request` sends a command with a fresh `client_ref` and resolves with its reply; an `error` reply becomes `Err`. `Client::send` does not wait.
-- `Client::launch` wraps `launch`; `RunArgs::launch(cwd, prompt)` builds the `Launch` from the command line (`-n`, `-w`, `--name`, `-c`, `-r`, `-m`, `--mode`, `-y`, `--profile`, `--no-control`).
+- `Client::launch` wraps `launch`; `RunArgs::launch(cwd, prompt)` builds the `Launch` from the command line (`-n`, `-N`, `-s`, `-w`, `-t`, `--name`, `-c`, `-r`, `-m`, `--mode`, `-y`, `--profile`, `--no-control`).
 - `Client::get`/`Client::post`/`Client::delete` call the REST API with the token; `Client::info` is `GET /api/daemon`.
 - A daemon elsewhere: `DaemonFile::remote(name, url, token)` describes it, and `connections::resolve(Some(name))` returns the saved connection as an `Endpoint` whose `connect()` connects (`local` and `None` are this machine's daemon, started if needed).
 - `Events` is an unbounded receiver of every message that is not a reply; it ends when the daemon disconnects (`shutdown` comes first when it stops on purpose).

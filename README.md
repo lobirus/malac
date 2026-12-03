@@ -10,7 +10,7 @@
 ![malac fixing a failing test, delegating a review to a subagent and showing the agent map](docs/images/demo.gif)
 
 - **CLI first.** `malac <prompt>` starts working immediately. `malac` alone opens an interactive session.
-- **Workspaces that outlive the terminal.** A per-user daemon holds your workspaces: sets of tabs, one per project, each with its own agents. Close the terminal and the agents keep working; open the web UI or another terminal and pick up where they are.
+- **Sessions that outlive the terminal.** A per-user daemon holds your sessions, with a workspace for each folder you work in and as many tabs there as you like, each with its own agents. Close the terminal and the agents keep working; open the web UI or another terminal and pick up where they are.
 - **Any provider.** OpenAI-compatible and Anthropic-compatible APIs, several providers at once, per-model settings, profiles. Works with gateways such as LiteLLM, OpenRouter or Together, and with local models through Ollama or vLLM.
 - **Autopilot.** `-y` runs without asking for permission. Deny rules still apply.
 - **Subagents.** The agent delegates self-contained work to subagents that run in parallel, and you can watch each one live in the terminal, the web UI or the session log.
@@ -82,7 +82,7 @@ git diff | malac review this change
 malac                        # interactive
 malac -c                     # continue the last session in this directory
 malac web --open             # the daemon's web UI
-malac --plain -n             # a fresh workspace, served by the daemon
+malac -n                     # a new tab beside the one used last
 malac daemon status          # what the daemon is doing
 ```
 
@@ -92,10 +92,10 @@ If a prompt starts with a subcommand name, malac still treats it as a prompt whe
 
 `malac` opens a full-screen terminal UI in the spirit of Midnight Commander and byobu. It works with the keyboard alone, and everything is also clickable.
 
-- **Header:** a menu bar (Session, Model, Mode, Agents, View, Connection, Help; F9 opens it), the workspace's tabs, one per project folder, and the workspace's name (with the daemon's, `server › work`, when it runs elsewhere).
+- **Header:** a menu bar (Session, Model, Mode, Agents, View, Connection, Help; F9 opens it), the workspace's tabs, and where they are, `session › workspace` (with the daemon's name in front when it runs elsewhere). Click it to go to another.
 - **Transcript:** streaming Markdown, tool calls as cards that expand on click or Enter, edits as diffs, subagents as live cards you can open, and files and screenshots malac sends as rows that open in the system viewer (`/open`). A tab with several agents shows a switcher above it; F3 shows every agent as a list or a map.
 - **Footer:** a status line (the daemon when it is another machine's, model, mode, context, tokens and cost, running agents, pending approvals, web UI, keep-awake, git branch, update, clock) above a function-key bar.
-- **Dialogs:** permission requests (Allow / Always / Deny), a model picker across all providers, sessions, and help.
+- **Dialogs:** permission requests (Allow / Always / Deny), a model picker across all providers, sessions and workspaces, the conversation tree, and help.
 
 | Key | | Key | |
 |---|---|---|---|
@@ -112,22 +112,33 @@ If a prompt starts with a subcommand name, malac still treats it as a prompt whe
 
 Both it and `--plain` (or `ui.tui = false`, a line-based interface) are clients of the daemon (see below). `-p`, `--json` and piped input always print plainly and run in-process. Inside tmux or byobu, clicks need `set -g mouse on`. On macOS, set the Option key to send Meta for the Alt shortcuts.
 
-## Workspaces and tabs
+## Sessions, workspaces and tabs
 
-A workspace is a set of tabs, and a tab is a project: a directory with its own configuration, instructions and agents. A tab can hold several top-level agents side by side, each with its subagents. Workspaces live in the daemon and are saved in `~/.malac/workspaces/`, so they survive restarts and reboots; agents come back idle and resume from their transcripts when you prompt them.
+A session holds workspaces, and a workspace holds tabs. A workspace is a folder you work in, with its own configuration and instructions; open as many tabs on it as you need. A tab can hold several top-level agents side by side, each with its subagents. Sessions live in the daemon and are saved in `~/.malac/workspaces/`, so they survive restarts and reboots; agents come back idle and resume from their transcripts when you prompt them.
 
 ```bash
-malac --plain                         # resume the last workspace, all its tabs
-malac --plain fix the flaky test      # a new tab for this directory in it, running the prompt
-malac --plain --name api add paging   # the same, with the tab named "api"
-malac --plain -n                      # a fresh workspace; the old one stays resumable
-malac --plain -n --name release       # ... named "release"
-malac --plain -w release              # open a workspace by name or id
-malac --plain -c                      # attach the last session of this directory in a tab
-malac workspaces                      # list; rename <ws> <name>; delete <ws>
+malac                         # the session, workspace and tab used last
+malac -n                      # a new tab there
+malac -w api                  # the workspace named "api" (-w . is this folder's)
+malac -s release -w api -t 2  # its second tab, in the session "release"
+malac -t docs                 # a tab by name, wherever it is
+malac -N --name spike         # a new session named "spike"
+malac fix the flaky test      # a new tab for this folder, running the prompt
+malac sessions                # list them all; rename <name> <new name>; delete <name>
 ```
 
-The terminal UI, the web UI and the editor extension share the daemon's workspaces: `malac` reopens the last workspace where you left it, `-n` starts a clean one, `-w` opens one, `--name` names the tab (or, with `-n`, the workspace), and `malac "<prompt>"` adds a tab for the prompt. Several terminals can work on one workspace at once, and agents keep running when they close.
+The terminal UI, the web UI and the editor extension share them, several terminals can work in one at once, and agents keep running when they close.
+
+**Models.** A new agent uses the model you picked last. `/model workspace <provider/model>` and `/model session <provider/model>` set one for a workspace or a session instead, and `default` in place of the model clears it.
+
+## Going back
+
+A conversation is a tree: continuing from an earlier point starts a new branch, and the old one stays.
+
+- `/tree` shows every branch, to continue from any point.
+- `/rewind` goes back to before one of your prompts, with its text ready to change and send again. Files are not changed back.
+- `/fork` continues from a point in a new tab.
+- Stopping a response keeps the part that was ready, thinking included, in the context, so the next one can build on it. Click the "stopped" line to remove it or put it back (`/drop`, `/keep`), or leave such parts out from the start with `keep_stopped = false` under `[context]`.
 
 ## The daemon
 
@@ -152,10 +163,13 @@ Permission prompts go to every connected client, and the first answer wins; a cl
 | `--mode ask\|edits\|autopilot` | Permission mode |
 | `-p, --print` | Answer the prompt and exit |
 | `--json` | Stream events as JSON lines |
-| `-c, --continue` / `-r, --resume <id>` | Continue a session |
-| `-n, --new` | Start a fresh workspace (daemon clients) |
-| `-w, --workspace <name\|id>` | Open a workspace (daemon clients) |
-| `--name <name>` | Name the new tab, or with `-n` the new workspace |
+| `-c, --continue` / `-r, --resume <id>` | Continue a conversation |
+| `-n, --new` | Open a new tab, in the session and workspace last used |
+| `-N, --new-session` | Start a new session |
+| `-s, --session <name\|id>` | Open a session |
+| `-w, --workspace <name\|path>` | Open a workspace, or any folder as one (`-w .`) |
+| `-t, --tab <name\|id\|number>` | Open a tab |
+| `--name <name>` | Name the new tab, or with `-N` the new session |
 | `--profile <name>` | Apply `[profiles.<name>]` from the config |
 | `--no-control` | Do not connect the control service |
 | `-v, --verbose` | Show model reasoning |
@@ -168,10 +182,10 @@ The daemon serves the web UI for every session, so no flag is needed for it: `ma
 |---|---|
 | `malac web` | Make sure the daemon runs and print its web UI URL (`--open`, `--json-ready`, `--cwd`, `--port`, `--remote`) |
 | `malac daemon [run\|start\|stop\|status\|restart]` | The background daemon |
-| `malac workspaces [list\|rename\|delete]` | Saved workspaces |
+| `malac sessions [list\|rename\|delete]` | Sessions, with their workspaces and tabs |
 | `malac models` | Every model your providers offer |
 | `malac update [--check]` | Update to the latest release |
-| `malac sessions [list\|show <id>\|delete <id>]` | Saved transcripts, including subagents |
+| `malac conversations [list\|show <id>\|delete <id>]` | Saved transcripts, including subagents |
 | `malac provider add\|list\|models\|use` | Providers and keys; `use <name>` switches the default model to that provider. A running daemon picks up provider changes at once, without a reload |
 | `malac config [path\|show]` | Configuration files and the merged result |
 | `malac memory [list\|search\|reindex]` | Long-term memory |
@@ -212,7 +226,7 @@ You can follow subagents in three places:
 
 - **Terminal:** one indented line per step (`↳ tests · bash cargo test`), then `✓ tests finished`. `/agents` shows the tree and what each agent is doing.
 - **Web UI:** the agent tree in the sidebar, with each subagent's full live transcript one click away.
-- **Logs:** `malac sessions show <id>` prints a session and all of its subagents.
+- **Logs:** `malac conversations show <id>` prints a conversation and all of its subagents.
 
 Reusable agent types are Markdown files in `.malac/agents/`; see [configuration](docs/configuration.md#agents).
 
