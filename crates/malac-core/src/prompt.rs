@@ -232,6 +232,9 @@ pub fn autonomy(mode: Mode, depth: u32) -> String {
     format!("# Permissions\n\n{body}")
 }
 
+/// Most uncommitted changes listed in the environment.
+const MAX_LISTED_CHANGES: usize = 20;
+
 /// What can change around an agent between its turns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Surroundings {
@@ -245,7 +248,10 @@ impl Surroundings {
         Self {
             date: chrono::Local::now().format("%Y-%m-%d").to_string(),
             model: model.to_owned(),
-            branch: git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            branch: git(cwd, &["branch", "--show-current"]).map(|name| match name.as_str() {
+                "" => "none, HEAD is detached".to_owned(),
+                _ => name,
+            }),
         }
     }
 
@@ -286,18 +292,18 @@ pub fn environment(cwd: &Path, runtime: &Runtime, now: &Surroundings) -> String 
         format!("- malac home: {}", config::home_dir().display()),
     ];
     if let Some(branch) = &now.branch {
-        lines.push(format!(
-            "- Git repository: {} (branch {branch})",
-            project_root.display()
-        ));
-        if let Some(status) = git(cwd, &["status", "--short"]) {
-            let changed: Vec<&str> = status.lines().take(20).collect();
-            if !changed.is_empty() {
-                lines.push(format!(
-                    "- Uncommitted changes:\n  {}",
-                    changed.join("\n  ")
-                ));
+        lines.push(format!("- Git repository: {}", project_root.display()));
+        lines.push(format!("- Git branch: {branch}"));
+        if let Some(default) = git(cwd, &["rev-parse", "--abbrev-ref", "origin/HEAD"]) {
+            lines.push(format!("- Default branch: {default}"));
+        }
+        // Its first line has the upstream and how far the branch is from it.
+        if let Some(status) = git(cwd, &["status", "--short", "--branch"]) {
+            let mut shown: Vec<&str> = status.lines().take(1 + MAX_LISTED_CHANGES).collect();
+            if status.lines().count() > shown.len() {
+                shown.push("… and more");
             }
+            lines.push(format!("- Git status:\n  {}", shown.join("\n  ")));
         }
     }
     lines.extend(runtime.context.layout.prompt_line());
@@ -348,6 +354,28 @@ mod tests {
         assert!(section.contains("- lora/smart\n"));
         assert!(section.contains("- lora/fast: fast and cheap"));
         assert!(section.contains("- other/vision: sees images"));
+    }
+
+    #[test]
+    fn names_the_branch_also_without_commits_or_when_detached() {
+        let dir = tempfile::tempdir().unwrap();
+        let branch = || Surroundings::now(dir.path(), "lora/smart").branch;
+        let run = |args: &[&str]| assert!(git(dir.path(), args).is_some(), "git {args:?}");
+        assert_eq!(branch(), None);
+        run(&["init", "-b", "topic"]);
+        assert_eq!(branch().as_deref(), Some("topic"));
+        run(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ]);
+        run(&["checkout", "--detach"]);
+        assert_eq!(branch().as_deref(), Some("none, HEAD is detached"));
     }
 
     #[test]
