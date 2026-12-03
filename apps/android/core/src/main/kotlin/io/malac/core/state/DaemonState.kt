@@ -107,6 +107,10 @@ data class DaemonState(
             ?: defaultModel
     }
 
+    /** The folders worked in lately, over all sessions. */
+    fun recentFolders(): List<String> =
+        workspaces.sortedByDescending { it.updated }.flatMap { it.folders }.map { it.path }.distinct().take(RECENT_FOLDERS)
+
     fun tab(id: String?): TabView? = workspace?.tabs?.firstOrNull { it.id == id }
 
     fun log(agent: String): List<LogEntry> = logs[agent].orEmpty()
@@ -171,6 +175,7 @@ data class DaemonState(
 
     companion object {
         const val LOG_LIMIT = 2000
+        const val RECENT_FOLDERS = 6
     }
 }
 

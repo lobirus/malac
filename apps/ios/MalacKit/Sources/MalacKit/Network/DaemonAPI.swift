@@ -123,6 +123,11 @@ public struct DaemonAPI: Sendable {
         return list.sessions
     }
 
+    /// The folders in `path`, or where the daemon starts listing.
+    public func folders(_ path: String? = nil) async throws -> FolderListing {
+        try await get("api/fs", query: path.map { [URLQueryItem(name: "path", value: $0)] } ?? [])
+    }
+
     /// The snapshot, as on the WebSocket; for checks in the background.
     public func snapshot() async throws -> Snapshot {
         try await get("api/snapshot")

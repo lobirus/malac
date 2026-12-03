@@ -54,6 +54,19 @@ class Transcript {
         decisions.forEach(::decided)
     }
 
+    /**
+     * Applies the live events since [cutoff], when the history with [entries]
+     * was asked for. What was saved while it was read is in both and left out,
+     * but for answers to requests: rows that were open wait for them.
+     */
+    fun replay(log: List<LogEntry>, cutoff: Long, entries: List<Int>) {
+        val saved = entries.maxOrNull() ?: -1
+        val covered = log.lastOrNull { (it.event<AgentEvent.AssistantMessage>()?.entry ?: Int.MAX_VALUE) <= saved }?.seq ?: cutoff
+        log.filter { it.seq > cutoff && (it.seq > covered || it.event<AgentEvent.PermissionResolved>() != null) }.forEach(::apply)
+    }
+
+    private inline fun <reified T : AgentEvent> LogEntry.event(): T? = (this as? LogEntry.Event)?.envelope?.event as? T
+
     fun apply(entry: LogEntry) = when (entry) {
         is LogEntry.Event -> apply(entry.envelope)
         is LogEntry.ChildStarted -> childStarted(entry.child, entry.label)

@@ -47,6 +47,10 @@ public enum Command: Hashable, Sendable {
     /// The snapshot again; with a workspace, switches the connection to it.
     case snapshot(workspace: String?)
     case workspaceList
+    /// Starts a session with a tab on `cwd`, for `workspace` "new"; the reply is `launched`.
+    case launch(workspace: String, cwd: String)
+    /// Opens a tab on `cwd` in `workspace`.
+    case tabCreate(workspace: String, cwd: String)
     case tabActivate(tab: String)
     case jobList
     case jobOutput(job: String, tail: Int?)
@@ -73,6 +77,8 @@ public enum Command: Hashable, Sendable {
         case .keepStopped: "keep_stopped"
         case .snapshot: "snapshot"
         case .workspaceList: "workspace_list"
+        case .launch: "launch"
+        case .tabCreate: "tab_create"
         case .tabActivate: "tab_activate"
         case .jobList: "job_list"
         case .jobOutput: "job_output"
@@ -138,6 +144,9 @@ private struct Request: Encodable {
             try c.put(model, "model")
         case let .snapshot(workspace):
             try c.put(ifPresent: workspace, "workspace")
+        case let .launch(workspace, cwd), let .tabCreate(workspace, cwd):
+            try c.put(workspace, "workspace")
+            try c.put(cwd, "cwd")
         case let .tabActivate(tab):
             try c.put(tab, "tab")
         case let .jobOutput(job, tail):

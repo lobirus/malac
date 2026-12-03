@@ -4,16 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import io.malac.app.R
 import io.malac.app.ui.components.EmptyState
 import io.malac.app.ui.components.ScreenTopBar
+import io.malac.app.ui.components.StartButton
 import io.malac.app.ui.label
 import io.malac.core.format.displayPath
 import io.malac.core.format.formatCost
@@ -59,15 +52,7 @@ fun TabScreen(
             }
         }
         if (view != null && status == DaemonConnection.Status.Online) {
-            ExtendedFloatingActionButton(
-                onClick = { onNewAgent(view.id) },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.new_agent)) },
-                elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            )
+            StartButton(stringResource(R.string.new_agent), onClick = { onNewAgent(view.id) }, Modifier.align(Alignment.BottomEnd))
         }
     }
 }

@@ -79,6 +79,18 @@ data class FolderView(
     val model: String? = null,
 )
 
+/** A folder on the daemon's machine and the folders in it, for pickers. */
+@Serializable
+data class FolderListing(
+    val path: String,
+    /** Null at the top of what the daemon lists. */
+    val parent: String? = null,
+    val entries: List<FolderEntry> = emptyList(),
+)
+
+@Serializable
+data class FolderEntry(val name: String, val path: String)
+
 /** What the user calls a session. */
 @Serializable
 data class WorkspaceSummary(

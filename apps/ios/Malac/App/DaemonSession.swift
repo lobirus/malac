@@ -244,6 +244,25 @@ final class DaemonSession {
         connection.send(.snapshot(workspace: id))
     }
 
+    /// Starts a session in `folder`. Returns it and its first tab.
+    func newSession(in folder: String) async throws -> (workspace: String, tab: String) {
+        guard case .launched(_, let workspace, let tab?, _) = try await connection.request(.launch(workspace: "new", cwd: folder)) else {
+            throw DaemonError.invalidResponse
+        }
+        browsing = workspace.id
+        publish()
+        return (workspace.id, tab)
+    }
+
+    /// Opens a tab on `folder` in a session. Returns the tab.
+    func newTab(in folder: String, workspace: String) async throws -> String {
+        guard case .ack(let ack) = try await connection.request(.tabCreate(workspace: workspace, cwd: folder)), let tab = ack.tab else {
+            throw DaemonError.invalidResponse
+        }
+        publish()
+        return tab
+    }
+
     func jobOutput(_ job: String, tail: Int = 400) async throws -> JobOutput {
         guard case .jobOutput(_, let output) = try await connection.request(.jobOutput(job: job, tail: tail)) else {
             throw DaemonError.invalidResponse

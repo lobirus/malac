@@ -91,9 +91,17 @@
 
     <!-- Sessions (workspaces in the protocol) and tabs -->
     <string name="no_workspaces">No sessions yet</string>
-    <string name="no_workspaces_body">Start malac in a project on the computer and it shows up here.</string>
+    <string name="no_workspaces_body">Start one with New session.</string>
     <string name="workspace_detail_running">%1$s · %2$d running</string>
     <string name="no_tabs">This session has no tabs.</string>
+    <string name="new_session">New session</string>
+    <string name="open_folder">Open folder</string>
+    <string name="open_named">Open %1$s</string>
+    <string name="new_tab_in">New tab in %1$s</string>
+    <string name="recent_folders">Recent</string>
+    <string name="browse_folders">Browse</string>
+    <string name="parent_folder">Up one folder</string>
+    <string name="no_folders">No folders in here.</string>
     <string name="no_agents">No agents in this tab</string>
     <string name="no_agents_body">Start one with New agent.</string>
     <string name="new_agent">New agent</string>

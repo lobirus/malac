@@ -130,7 +130,7 @@ class AgentViewModel(context: Context, private val active: ActiveDaemon, val age
         history.saved?.let { transcript.load(it.history, it.decisions, it.entries) }
         // Requests asked before the cutoff are answered after it: claimed first, the answer finds its row.
         transcript.claim(history.open)
-        state.log(agent).filter { it.seq > history.cutoff }.forEach(transcript::apply)
+        transcript.replay(state.log(agent), history.cutoff, history.saved?.entries.orEmpty())
         transcript.claim(state.pendingFor(agent))
         transcript.linkChildren(state.childrenOf(agent))
         return TranscriptUi(transcript.items, transcript.draft, loading = false, error = history.error)

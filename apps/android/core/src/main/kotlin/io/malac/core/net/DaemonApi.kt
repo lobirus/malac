@@ -6,6 +6,7 @@ import io.malac.core.protocol.Command
 import io.malac.core.protocol.ConversationTree
 import io.malac.core.protocol.DeviceList
 import io.malac.core.protocol.DeviceView
+import io.malac.core.protocol.FolderListing
 import io.malac.core.protocol.Hello
 import io.malac.core.protocol.MalacJson
 import io.malac.core.protocol.PushStatus
@@ -69,6 +70,12 @@ class DaemonApi(private val client: OkHttpClient, private val endpoint: Endpoint
 
     suspend fun sessions(limit: Int = 50): List<SessionSummary> =
         get("api/sessions?limit=$limit", SessionList.serializer()).sessions
+
+    /** The folders in [path], or where the daemon starts listing. */
+    suspend fun folders(path: String? = null): FolderListing {
+        val url = endpoint.base.resolve("api/fs")!!.newBuilder().apply { if (path != null) addQueryParameter("path", path) }.build()
+        return client.fetch(authorized(url).get().build(), FolderListing.serializer())
+    }
 
     /** The same snapshot the WebSocket starts with. */
     suspend fun snapshot(): ServerMessage.Snapshot = get("api/snapshot", ServerMessage.Snapshot.serializer())

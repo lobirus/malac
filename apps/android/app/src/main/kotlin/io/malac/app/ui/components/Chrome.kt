@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,6 +127,21 @@ fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifie
             }
         }
     }
+}
+
+/** The one thing to start on a screen, at its bottom end. */
+@Composable
+fun StartButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    ExtendedFloatingActionButton(
+        onClick = onClick,
+        // The button hides its text from screen readers; the icon names it.
+        icon = { Icon(Icons.Filled.Add, contentDescription = text) },
+        text = { Text(text) },
+        elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+        containerColor = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        modifier = modifier.padding(16.dp),
+    )
 }
 
 /** An outlined, flat card: the only container style the app uses. */

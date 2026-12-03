@@ -202,4 +202,14 @@ final class DaemonStateTests: XCTestCase {
         XCTAssertEqual(ModelGroup.name(of: "local"), "local")
         XCTAssertTrue(ModelGroup.group([]).isEmpty)
     }
+
+    func testRecentFoldersComeFromTheLatestSessions() {
+        func session(_ id: String, at: TimeInterval, _ folders: String...) -> WorkspaceSummary {
+            WorkspaceSummary(id: id, name: id, tabs: 1, activeTab: nil, running: 0, folders: folders.map { FolderView(path: $0) },
+                             created: nil, updated: Date(timeIntervalSince1970: at))
+        }
+        var state = DaemonState()
+        _ = state.apply(.workspaces(clientRef: nil, [session("a", at: 1, "/src/app", "/src/old"), session("b", at: 2, "/src/new", "/src/app")]))
+        XCTAssertEqual(state.recentFolders, ["/src/new", "/src/app", "/src/old"])
+    }
 }

@@ -1,6 +1,8 @@
 package io.malac.core.net
 
 import io.malac.core.protocol.Block
+import io.malac.core.protocol.FolderEntry
+import io.malac.core.protocol.FolderListing
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -70,6 +72,18 @@ class FetchTest {
         val image = transcript.history.single().content.filterIsInstance<Block.Image>().single()
         assertEquals(screenshot.length, image.data.length)
         assertEquals("/api/sessions/a1", server.takeRequest().url.encodedPath)
+    }
+
+    @Test
+    fun foldersAreListedFromAPath() = runBlocking {
+        val body = """{"path":"/home/dev","parent":null,"root":"/home/dev","markers":[],"truncated":false,""" +
+            """"entries":[{"name":"my app","path":"/home/dev/my app","kind":"directory","markers":[".git"]}]}"""
+        repeat(2) { server.enqueue(MockResponse.Builder().body(body).build()) }
+        val listing = api().folders()
+        assertEquals(FolderListing("/home/dev", entries = listOf(FolderEntry("my app", "/home/dev/my app"))), listing)
+        assertEquals("/api/fs", server.takeRequest().target)
+        api().folders("/home/dev/my app")
+        assertEquals("/home/dev/my app", server.takeRequest().url.queryParameter("path"))
     }
 
     @Test

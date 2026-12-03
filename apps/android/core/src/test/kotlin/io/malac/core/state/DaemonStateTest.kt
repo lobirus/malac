@@ -15,6 +15,7 @@ import io.malac.core.protocol.VoiceStatus
 import io.malac.core.protocol.WorkspaceSummary
 import io.malac.core.protocol.WorkspaceView
 import io.malac.core.protocol.decodeServerMessage
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -227,6 +228,15 @@ class DaemonStateTest {
 
         val older = DaemonState().reduce(snapshot.copy(workspaces = listOf(WorkspaceSummary("w")))).state
         assertEquals("a/default", older.newAgentModel(TabView("t2", cwd = "/src/api")))
+    }
+
+    @Test
+    fun recentFoldersComeFromTheLatestSessions() {
+        fun session(id: String, at: String, vararg folders: String) =
+            WorkspaceSummary(id, folders = folders.map { FolderView(it) }, updated = Instant.parse(at))
+        val old = session("a", "2026-10-25T10:00:00Z", "/src/app", "/src/old")
+        val new = session("b", "2026-10-26T10:00:00Z", "/src/new", "/src/app")
+        assertEquals(listOf("/src/new", "/src/app", "/src/old"), DaemonState(workspaces = listOf(old, new)).recentFolders())
     }
 
     @Test

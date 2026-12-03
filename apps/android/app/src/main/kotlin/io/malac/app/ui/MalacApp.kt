@@ -65,6 +65,8 @@ import io.malac.app.ui.workspaces.TabScreen
 import io.malac.app.ui.workspaces.WorkspaceScreen
 import io.malac.app.ui.workspaces.WorkspacesScreen
 import io.malac.core.net.DaemonConnection
+import io.malac.core.protocol.Command
+import io.malac.core.protocol.ServerMessage
 import io.malac.core.state.DaemonState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
@@ -185,16 +187,30 @@ private fun Screens(
                         state = state,
                         status = status,
                         onOpenWorkspace = { nav.navigate(WorkspaceRoute(it)) },
+                        onNewSession = { folder ->
+                            commands.send(Command.Launch("new", folder)) { reply ->
+                                if (reply is ServerMessage.Launched) {
+                                    nav.navigate(WorkspaceRoute(reply.workspace.id))
+                                    reply.tab?.let(nav::startAgent)
+                                }
+                            }
+                        },
                         onOpenDaemons = { nav.navigate(DaemonsRoute) },
                     )
                 }
                 composable<WorkspaceRoute> { backStack ->
+                    val workspace = backStack.toRoute<WorkspaceRoute>().id
                     WorkspaceScreen(
                         active = active,
                         state = state,
                         status = status,
-                        workspace = backStack.toRoute<WorkspaceRoute>().id,
+                        workspace = workspace,
                         onOpenTab = { nav.navigate(TabRoute(it)) },
+                        onNewTab = { folder ->
+                            commands.send(Command.TabCreate(workspace, folder)) { reply ->
+                                if (reply is ServerMessage.Ack) reply.tab?.let(nav::startAgent)
+                            }
+                        },
                         onBack = { nav.popBackStack() },
                     )
                 }
@@ -246,6 +262,12 @@ private fun Screens(
             }
         }
     }
+}
+
+/** Opens a new tab, and in it the composer of its first agent. */
+private fun NavHostController.startAgent(tab: String) {
+    navigate(TabRoute(tab))
+    navigate(AgentRoute(tab = tab))
 }
 
 @Composable

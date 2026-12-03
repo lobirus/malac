@@ -173,6 +173,21 @@ public struct FolderView: Hashable, Sendable, Decodable {
     public var model: String?
 }
 
+/// A folder on the daemon's machine and the folders in it, for pickers.
+public struct FolderListing: Hashable, Sendable, Decodable {
+    public struct Entry: Identifiable, Hashable, Sendable, Decodable {
+        public var name: String
+        public var path: String
+
+        public var id: String { path }
+    }
+
+    public var path: String
+    /// Nil at the top of what the daemon lists.
+    public var parent: String?
+    public var entries: [Entry]
+}
+
 /// The tabs open on one folder: what the user calls a workspace.
 public struct TabGroup: Identifiable, Hashable, Sendable {
     public var path: String

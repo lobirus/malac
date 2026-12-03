@@ -5,6 +5,8 @@ import SwiftUI
 struct WorkspaceScreen: View {
     let session: DaemonSession
     let workspaceId: String
+    let started: (_ tab: String) -> Void
+    @State private var picking = false
 
     var body: some View {
         let state = session.state
@@ -20,7 +22,10 @@ struct WorkspaceScreen: View {
                             }
                         }
                     } header: {
-                        GroupHeader(group: group, home: state.daemon?.userHome)
+                        GroupHeader(group: group, home: state.daemon?.userHome) {
+                            Task { await newTab(in: group.path) }
+                        }
+                        .disabled(!session.isOnline)
                     }
                 }
                 .listRowBackground(Palette.surface)
@@ -31,29 +36,57 @@ struct WorkspaceScreen: View {
             if view == nil {
                 ProgressView()
             } else if view?.tabs.isEmpty == true {
-                ContentUnavailableView("No tabs", systemImage: "folder", description: Text("Open a folder in this session on the daemon's machine."))
+                ContentUnavailableView("No tabs", systemImage: "folder", description: Text("Open a folder with the button above."))
             }
         }
         .navigationTitle(view?.name ?? state.workspaces.first { $0.id == workspaceId }?.name ?? "Session")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { picking = true } label: { Label("Open folder", systemImage: "folder.badge.plus") }
+                    .disabled(!session.isOnline || view == nil)
+            }
+        }
+        .sheet(isPresented: $picking) {
+            FolderPicker(session: session, title: "Open folder") { folder in
+                started(try await session.newTab(in: folder, workspace: workspaceId))
+            }
+        }
         .onAppear { session.open(workspace: workspaceId) }
+    }
+
+    private func newTab(in folder: String) async {
+        do {
+            started(try await session.newTab(in: folder, workspace: workspaceId))
+        } catch {
+            session.notice = .init(level: .error, text: error.localizedDescription)
+        }
     }
 }
 
 private struct GroupHeader: View {
     let group: TabGroup
     let home: String?
+    let newTab: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(group.name).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.text)
-            Text(Format.displayPath(group.path, home: home))
-                .font(.caption.monospaced())
-                .foregroundStyle(Palette.text2)
-                .lineLimit(1)
-                .truncationMode(.head)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.name).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.text)
+                Text(Format.displayPath(group.path, home: home))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Palette.text2)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button(action: newTab) {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }
+            .foregroundStyle(Palette.text)
+            .accessibilityLabel("New tab in \(group.name)")
         }
         .textCase(nil)
-        .accessibilityElement(children: .combine)
     }
 }
 

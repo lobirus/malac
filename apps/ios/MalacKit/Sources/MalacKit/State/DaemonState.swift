@@ -108,6 +108,15 @@ public struct DaemonState: Sendable {
         return tab?.options?.model ?? folder?.model ?? summary?.model ?? defaultModel
     }
 
+    /// The folders worked in lately, over all sessions.
+    public var recentFolders: [String] {
+        var recent: [String] = []
+        for session in workspaces.sorted(by: { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }) {
+            for folder in session.folders where !recent.contains(folder.path) { recent.append(folder.path) }
+        }
+        return Array(recent.prefix(6))
+    }
+
     public func phase(of agent: AgentState) -> Phase {
         if pending.contains(where: { $0.agent == agent.id }) { return .awaitingApproval }
         return agent.live ? Phase(agent.status) : .idle

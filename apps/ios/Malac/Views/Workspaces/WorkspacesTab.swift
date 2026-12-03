@@ -18,7 +18,9 @@ struct WorkspacesTab: View {
     var body: some View {
         NavigationStack(path: $path) {
             SessionContent { session in
-                WorkspaceList(session: session)
+                WorkspaceList(session: session) { workspace, tab in
+                    path = [.workspace(workspace), .tab(tab), .newAgent(tab: tab)]
+                }
                     .navigationDestination(for: Route.self) { route in
                         destination(route, session: session)
                     }
@@ -39,7 +41,10 @@ struct WorkspacesTab: View {
     @ViewBuilder
     private func destination(_ route: Route, session: DaemonSession) -> some View {
         switch route {
-        case .workspace(let id): WorkspaceScreen(session: session, workspaceId: id)
+        case .workspace(let id):
+            WorkspaceScreen(session: session, workspaceId: id) { tab in
+                path = [.workspace(id), .tab(tab), .newAgent(tab: tab)]
+            }
         case .tab(let id): TabScreen(session: session, tabId: id)
         case .agent(let id): AgentScreen(session: session, agentId: id, tabId: nil).id(id)
         case .newAgent(let tab): AgentScreen(session: session, agentId: nil, tabId: tab)
@@ -69,6 +74,8 @@ struct DaemonMenu: View {
 
 private struct WorkspaceList: View {
     let session: DaemonSession
+    let started: (_ workspace: String, _ tab: String) -> Void
+    @State private var picking = false
 
     var body: some View {
         let state = session.state
@@ -84,12 +91,24 @@ private struct WorkspaceList: View {
         .overlay {
             if state.isLoaded, state.workspaces.isEmpty {
                 ContentUnavailableView("No sessions yet", systemImage: "square.stack.3d.up",
-                                       description: Text("Start malac in a project on the daemon's machine, or run `malac --cwd <folder>`."))
+                                       description: Text("Start one with the button above."))
             } else if !state.isLoaded {
                 ProgressView()
             }
         }
         .refreshable { session.reconnectNow() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { picking = true } label: { Label("New session", systemImage: "plus") }
+                    .disabled(!session.isOnline)
+            }
+        }
+        .sheet(isPresented: $picking) {
+            FolderPicker(session: session, title: "New session") { folder in
+                let new = try await session.newSession(in: folder)
+                started(new.workspace, new.tab)
+            }
+        }
     }
 }
 

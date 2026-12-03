@@ -9,13 +9,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -23,31 +26,39 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.malac.app.R
 import io.malac.app.ui.components.StatusDot
 import io.malac.app.ui.components.phaseColor
 import io.malac.app.ui.label
 import io.malac.app.ui.theme.malac
 import io.malac.core.state.Phase
 
-/** The name and path of the folder whose tabs follow. */
+/** The name and path of the folder whose tabs follow, and a button for another. */
 @Composable
-fun GroupHeader(name: String, path: String) {
+fun GroupHeader(name: String, path: String, onNewTab: (() -> Unit)?) {
     Row(
-        Modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) { heading() }
-            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.alignByBaseline())
-        Text(
-            path,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.malac.text3,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alignByBaseline(),
-        )
+        Row(
+            Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.alignByBaseline())
+            Text(
+                path,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.malac.text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alignByBaseline(),
+            )
+        }
+        if (onNewTab != null) {
+            IconButton(onClick = onNewTab) {
+                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.new_tab_in, name))
+            }
+        }
     }
 }
 

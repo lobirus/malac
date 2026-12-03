@@ -3,11 +3,13 @@ package io.malac.core.transcript
 import io.malac.core.Fixtures
 import io.malac.core.protocol.AgentEvent
 import io.malac.core.protocol.AgentStatus
+import io.malac.core.protocol.Block
 import io.malac.core.protocol.Decision
 import io.malac.core.protocol.Envelope
 import io.malac.core.protocol.MalacJson
 import io.malac.core.protocol.Message
 import io.malac.core.protocol.PendingApproval
+import io.malac.core.protocol.Role
 import io.malac.core.protocol.ServerMessage
 import io.malac.core.protocol.SessionTranscript
 import io.malac.core.protocol.TurnStatus
@@ -35,6 +37,22 @@ class TranscriptTest {
     private fun transcriptOf(entries: List<LogEntry>) = Transcript().apply { entries.forEach(::apply) }
 
     private inline fun <reified T : TranscriptItem> List<TranscriptItem>.only(): List<T> = filterIsInstance<T>()
+
+    @Test
+    fun answersSavedWhileTheHistoryWasReadShowOnce() {
+        fun message(role: Role, text: String) = Message(role, listOf(Block.Text(text)))
+        val events = listOf(
+            AgentEvent.UserMessage("hello"),
+            AgentEvent.AssistantMessage(message(Role.Assistant, "hi"), entry = 2),
+            AgentEvent.UserMessage("more"),
+            AgentEvent.AssistantMessage(message(Role.Assistant, "sure"), entry = 4),
+        )
+        val log = events.mapIndexed { i, event -> LogEntry.Event(Envelope("a", 6L + i, Instant.now(), event)) }
+        val transcript = Transcript()
+        transcript.load(listOf(message(Role.User, "hello"), message(Role.Assistant, "hi")), entries = listOf(1, 2))
+        transcript.replay(log, cutoff = 5, entries = listOf(1, 2))
+        assertEquals(4, transcript.items.size)
+    }
 
     @Test
     fun savedHistoryBecomesRows() {

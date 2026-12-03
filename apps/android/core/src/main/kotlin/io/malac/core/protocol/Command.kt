@@ -71,6 +71,16 @@ sealed interface Command {
     @SerialName("snapshot")
     data class Resync(val workspace: String? = null) : Command
 
+    /** Starts a session with a tab on [cwd], for [workspace] `new`; the reply is `launched`. */
+    @Serializable
+    @SerialName("launch")
+    data class Launch(val workspace: String, val cwd: String) : Command
+
+    /** Opens a tab on [cwd] in [workspace]. */
+    @Serializable
+    @SerialName("tab_create")
+    data class TabCreate(val workspace: String, val cwd: String) : Command
+
     @Serializable
     @SerialName("workspace_list")
     data object WorkspaceList : Command

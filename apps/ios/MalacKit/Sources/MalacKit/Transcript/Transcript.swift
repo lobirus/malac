@@ -36,7 +36,11 @@ public struct Transcript: Sendable {
         outgoing = sentImages
         load(history, decisions: decisions)
         claim(openAtCutoff)
-        for entry in log where entry.seq > cutoff { apply(entry) }
+        // What was saved while the history was read is in both. Answers to
+        // requests still count: the rows in `openAtCutoff` wait for them.
+        let saved = history.compactMap(\.entry).max() ?? -1
+        let covered = log.last { ($0.answer ?? .max) <= saved }?.seq ?? cutoff
+        for entry in log where entry.seq > cutoff && (entry.seq > covered || entry.isDecision) { apply(entry) }
         claim(pending)
         link(children)
     }
@@ -421,5 +425,16 @@ private extension [Block] {
             guard case .image(let image) = block else { return nil }
             return image
         }
+    }
+}
+
+private extension LogEntry {
+    /// The transcript entry of the answer this reports.
+    var answer: Int? {
+        if case .event(let envelope) = self, case .assistantMessage(let message) = envelope.event { message.entry } else { nil }
+    }
+
+    var isDecision: Bool {
+        if case .event(let envelope) = self, case .permissionResolved = envelope.event { true } else { false }
     }
 }

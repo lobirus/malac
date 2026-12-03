@@ -232,6 +232,14 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(without[1].state, .failed)
     }
 
+    func testAnswersSavedWhileTheHistoryWasReadShowOnce() {
+        func answer(_ text: String, _ entry: Int) -> Message { Message(role: .assistant, content: [.text(text)], entry: entry) }
+        let history = [Message(role: .user, content: [.text("hello")], entry: 1), answer("hi", 2)]
+        let events: [AgentEvent] = [.userMessage(text: "hello"), .assistantMessage(answer("hi", 2)), .userMessage(text: "more"), .assistantMessage(answer("sure", 4))]
+        let log = events.enumerated().map { LogEntry.event(Envelope(agent: "a", seq: 6 + $0, at: Date(), event: $1)) }
+        XCTAssertEqual(Transcript(history: history, log: log, after: 5, pending: [], children: []).items.count, 4)
+    }
+
     func testLiveAnswersSayWhoGaveThem() throws {
         let history = [Message(role: .assistant, content: [
             .toolUse(id: "c1", name: "bash", input: .object(["command": .string("cargo publish")])),

@@ -145,6 +145,8 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try json(.mode(.autopilot, tab: "t1")) as NSDictionary, ["type": "mode", "mode": "autopilot", "tab": "t1"])
         XCTAssertEqual(try json(.jobOutput(job: "19959044", tail: 400)) as NSDictionary, ["type": "job_output", "job": "19959044", "tail": 400])
         XCTAssertEqual(try json(.rewind(agent: "a1", entry: nil)) as NSDictionary, ["type": "rewind", "agent": "a1", "entry": NSNull()])
+        XCTAssertEqual(try json(.launch(workspace: "new", cwd: "/src/app")) as NSDictionary, ["type": "launch", "workspace": "new", "cwd": "/src/app"])
+        XCTAssertEqual(try json(.tabCreate(workspace: "w1", cwd: "/src/app")) as NSDictionary, ["type": "tab_create", "workspace": "w1", "cwd": "/src/app"])
         XCTAssertEqual(try json(.fork(agent: "a1", entry: 3)) as NSDictionary, ["type": "fork", "agent": "a1", "entry": 3])
         XCTAssertEqual(try json(.keepStopped(agent: "a1", entry: 3, keep: false)) as NSDictionary,
                        ["type": "keep_stopped", "agent": "a1", "entry": 3, "keep": false])
@@ -164,6 +166,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(tree.points[3].kind, .stopped)
         XCTAssertEqual(tree.rewindPoints.map(\.text), ["one", "deux"])
         XCTAssertEqual(tree.forkPoints.map(\.entry), [1, 4, 5], "nothing to copy before the first prompt")
+    }
+
+    func testFolderListingsDecode() throws {
+        let json = #"{"path":"/home/dev","parent":null,"root":"/home/dev","markers":[],"truncated":false,"entries":[{"name":"app","path":"/home/dev/app","kind":"directory","markers":[".git"]}]}"#
+        let listing = try JSONDecoder.malac().decode(FolderListing.self, from: Data(json.utf8))
+        XCTAssertNil(listing.parent)
+        XCTAssertEqual(listing.entries.map(\.path), ["/home/dev/app"])
     }
 
     func testRecordedCommandsMatchTheEncoder() throws {
