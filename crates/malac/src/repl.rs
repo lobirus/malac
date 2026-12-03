@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use crate::style::Paint;
 use anyhow::{Context, Result, bail};
+use malac_core::agent::HistoryEdit;
 use malac_core::config::{self, Config};
 use malac_core::permission::{Approver, DenyAll, Mode};
+use malac_core::tree::{EntryId, Point, PointKind};
 use malac_core::{AgentHandle, AgentSpec, Block, Runtime, session, update};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -377,6 +379,22 @@ pub fn update_notice(status: &update::Status) -> Option<String> {
     }
 }
 
+/// What a default model is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Workspace,
+    Session,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scope::Workspace => "workspace",
+            Scope::Session => "session",
+        }
+    }
+}
+
 /// A slash command, parsed the same way by the line REPL and the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slash<'a> {
@@ -389,6 +407,13 @@ pub enum Slash<'a> {
     Clear,
     Resume(&'a str),
     Sessions,
+    /// The model for new agents here; an empty one shows it.
+    DefaultModel(Scope, &'a str),
+    Tree,
+    Rewind(&'a str),
+    Fork(&'a str),
+    /// Whether the latest stopped response stays in the model's context.
+    KeepStopped(bool),
     Cost,
     Mcp,
     Memory,
@@ -400,7 +425,11 @@ pub enum Slash<'a> {
 
 /// Every slash command: name, arguments and what it does.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("model", "[provider/model]", "show or switch the model"),
+    (
+        "model",
+        "[workspace|session] [provider/model]",
+        "show or switch the model, or the one new agents get here",
+    ),
     (
         "mode",
         "[ask|edits|autopilot]",
@@ -408,10 +437,23 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("agents", "", "show subagents and what they are doing"),
     ("compact", "", "summarize the conversation to free context"),
-    ("clear", "", "start a new session"),
-    ("resume", "[id]", "list sessions or resume one"),
-    ("sessions", "", "list recent sessions"),
-    ("cost", "", "token usage and cost of this session"),
+    ("clear", "", "start a new conversation"),
+    (
+        "tree",
+        "",
+        "the conversation's branches, to continue from any point",
+    ),
+    ("rewind", "[point]", "go back to before one of your prompts"),
+    ("fork", "[point]", "continue from a point in a new tab"),
+    (
+        "drop",
+        "",
+        "remove the last response you stopped from the context",
+    ),
+    ("keep", "", "put it back into the context"),
+    ("resume", "[id]", "list conversations or resume one"),
+    ("sessions", "", "sessions, their workspaces and tabs"),
+    ("cost", "", "token usage and cost of this conversation"),
     ("mcp", "", "connected tool servers"),
     ("memory", "", "saved memories"),
     ("web", "[remote]", "serve the web UI for this session"),
@@ -434,13 +476,25 @@ impl<'a> Slash<'a> {
         Ok(match name {
             "exit" | "quit" | "q" => Slash::Exit,
             "help" | "?" => Slash::Help,
-            "model" => Slash::Model(arg),
+            "model" => {
+                let (word, spec) = arg.split_once(' ').unwrap_or((arg, ""));
+                match word {
+                    "workspace" => Slash::DefaultModel(Scope::Workspace, spec.trim()),
+                    "session" => Slash::DefaultModel(Scope::Session, spec.trim()),
+                    _ => Slash::Model(arg),
+                }
+            }
             "mode" => Slash::Mode(arg),
             "agents" => Slash::Agents,
             "compact" => Slash::Compact,
             "clear" | "new" => Slash::Clear,
             "resume" => Slash::Resume(arg),
-            "sessions" => Slash::Sessions,
+            "sessions" | "workspaces" => Slash::Sessions,
+            "tree" => Slash::Tree,
+            "rewind" => Slash::Rewind(arg),
+            "fork" => Slash::Fork(arg),
+            "drop" => Slash::KeepStopped(false),
+            "keep" => Slash::KeepStopped(true),
             "cost" | "usage" => Slash::Cost,
             "mcp" => Slash::Mcp,
             "memory" => Slash::Memory,
@@ -601,7 +655,30 @@ impl Repl {
                 session.switch_to(handle);
                 println!("{}", format!("resumed {id}").dark_grey());
             }
-            Slash::Sessions => print_sessions(20)?,
+            Slash::Sessions => crate::commands::list_sessions().await?,
+            Slash::DefaultModel(..) => bail!("sessions and workspaces need the malac daemon"),
+            Slash::Tree | Slash::Rewind("") | Slash::Fork("") => {
+                print_points(&session::load(&session.handle.id)?.tree.points());
+            }
+            Slash::Rewind(arg) => {
+                let points = session::load(&session.handle.id)?.tree.points();
+                let point = point_at(&points, arg)?;
+                let edit = HistoryEdit::Rewind(point.after);
+                session.handle.edit_history(edit).await?;
+                print_rewound(point);
+            }
+            Slash::Fork(arg) => {
+                let points = session::load(&session.handle.id)?.tree.points();
+                let copy = session::fork(&session.handle.id, Some(fork_at(&points, arg)?))?;
+                let handle = session.runtime.resume_agent(&copy)?;
+                session.switch_to(handle);
+                println!("{}", format!("continuing in a copy, {copy}").dark_grey());
+            }
+            Slash::KeepStopped(keep) => {
+                let edit = HistoryEdit::KeepStopped { entry: None, keep };
+                session.handle.edit_history(edit).await?;
+                println!("{}", kept_text(keep).dark_grey());
+            }
             Slash::Agents => print_agents(&session.runtime, &session.handle.id),
             Slash::Cost => {
                 let usage = session.handle.snapshot().usage;
@@ -647,6 +724,59 @@ pub(crate) fn print_help() {
     for (name, args, help) in COMMANDS {
         let command = format!("/{name} {args}");
         println!("  {:<30} {}", command.trim_end().bold(), help);
+    }
+}
+
+/// The places a conversation can go back to, on every branch.
+pub(crate) fn print_points(points: &[Point]) {
+    for point in points {
+        let mark = match point.kind {
+            PointKind::Prompt => "›",
+            PointKind::Answer => " ",
+            PointKind::Stopped => "■",
+            PointKind::Compaction => "─",
+        };
+        let line = point.text.lines().next().unwrap_or_default();
+        let number = format!("{:>4}", point.entry).dark_grey();
+        match point.current {
+            true => println!("{number} {mark} {line}"),
+            false => println!("{number} {}", format!("{mark} {line}").dark_grey()),
+        }
+    }
+    println!(
+        "{}",
+        "/rewind <number> continues from there, /fork <number> in a copy".dark_grey()
+    );
+}
+
+pub(crate) fn point_at<'a>(points: &'a [Point], number: &str) -> Result<&'a Point> {
+    let entry: EntryId = number
+        .parse()
+        .with_context(|| format!("`{number}` is not a number; /tree lists them"))?;
+    points
+        .iter()
+        .find(|p| p.entry == entry)
+        .with_context(|| format!("no point {entry}; /tree lists them"))
+}
+
+/// The entry a copy made at a point ends with.
+pub(crate) fn fork_at(points: &[Point], number: &str) -> Result<EntryId> {
+    point_at(points, number)?
+        .after
+        .context("there is nothing before that point to copy")
+}
+
+pub(crate) fn print_rewound(point: &Point) {
+    match point.kind {
+        PointKind::Prompt => println!("{}\n{}", "went back to before:".dark_grey(), point.text),
+        _ => println!("{}", "continuing from there".dark_grey()),
+    }
+}
+
+pub(crate) fn kept_text(keep: bool) -> &'static str {
+    match keep {
+        true => "the stopped response is in the context",
+        false => "the stopped response is out of the context",
     }
 }
 

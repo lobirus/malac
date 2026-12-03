@@ -27,7 +27,7 @@ use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::app::{Action, App, Backend, Overlay, Reply, Rest, Update};
+use super::app::{Action, App, Backend, Branch, Overlay, Reply, Rest, Update};
 use super::text;
 use super::theme::theme;
 use super::ui::draw;
@@ -35,8 +35,8 @@ use crate::client::{Client, DaemonFile, Events};
 use crate::connections::Endpoint;
 use crate::daemon::{Daemon, ServeArgs};
 use crate::protocol::{
-    AgentView, Command, ControlStatus, DaemonStatus, JobView, Launch, ServerMessage, Snapshot,
-    TabOptions, TabView, WorkspaceChoice, WorkspaceSummary, WorkspaceView,
+    AgentView, Command, ControlStatus, DaemonStatus, FolderView, JobView, Launch, ServerMessage,
+    Snapshot, TabOptions, TabView, WorkspaceChoice, WorkspaceSummary, WorkspaceView,
 };
 
 const WORKSPACE: &str = "w1";
@@ -146,6 +146,14 @@ fn summary(id: &str, name: &str) -> WorkspaceSummary {
         tabs: 1,
         active_tab: None,
         running: 0,
+        folders: vec![FolderView {
+            path: "/work/api".into(),
+            name: "api".into(),
+            tabs: 1,
+            active_tab: Some("t9".into()),
+            model: None,
+        }],
+        model: None,
         created: chrono::Utc::now(),
         updated: chrono::Utc::now(),
     }
@@ -951,13 +959,13 @@ async fn slash_malac_completes_and_runs_malac_commands() {
     assert_eq!(command, "malac provider list");
 
     // Arguments are passed on quoted, exactly as checked.
-    type_text(&mut app, "/malac sessions show 'my session'");
+    type_text(&mut app, "/malac conversations show 'my session'");
     app.on_key(press(KeyCode::Esc), false);
     app.on_key(press(KeyCode::Enter), false);
     let Some(Command::Shell { command, id, .. }) = sent(&app).pop() else {
         panic!("a shell command");
     };
-    assert_eq!(command, "malac sessions show 'my session'");
+    assert_eq!(command, "malac conversations show 'my session'");
 
     // Its output stays on its card.
     let reply = Reply::Shell {
@@ -1069,6 +1077,7 @@ async fn tabs_follow_the_daemon() {
         index,
         tab: Box::new(tab(id, name, &[])),
     };
+    let folder = app.folder_label();
     app.on_message(created("t2", "notes", 1));
     app.on_message(created("t3", "web", 2));
     let frame = render(&mut app, 100, 26);
@@ -1079,8 +1088,8 @@ async fn tabs_follow_the_daemon() {
         "{header}"
     );
     assert!(
-        header.trim_end().ends_with("default"),
-        "the workspace's name"
+        header.trim_end().ends_with(&format!(" {folder}")),
+        "{header}"
     );
     assert_eq!(app.active, 0, "another client's tab does not take over");
 
@@ -1107,7 +1116,7 @@ async fn tabs_follow_the_daemon() {
     let frame = render(&mut app, 100, 26);
     let header = frame.lines().next().unwrap();
     assert!(header.contains(" │ 1 project ✓ ×  2 docs "), "{header}");
-    assert!(header.trim_end().ends_with("renamed"));
+    assert!(header.trim_end().ends_with(&format!("renamed › {folder}")));
 
     app.perform(Action::MoveTab(1)).await;
     assert_eq!(
@@ -1374,27 +1383,27 @@ async fn daemon_and_control_notices() {
 }
 
 #[tokio::test]
-async fn workspaces_switch_rename_and_go() {
+async fn sessions_switch_rename_and_go() {
     let mut app = app();
     key(&mut app, KeyCode::F(9)).await;
     key(&mut app, KeyCode::Enter).await;
     let frame = render(&mut app, 100, 30);
     for item in [
-        "New workspace…",
-        "Switch workspace…",
-        "Rename workspace…",
-        "Delete workspace…",
+        "New session…",
+        "Go to session or workspace…",
+        "Rename session…",
+        "Delete session…",
     ] {
         assert!(frame.contains(item), "{item}");
     }
     app.overlay = None;
-    app.perform(Action::Workspaces).await;
+    app.perform(Action::Places).await;
     assert_eq!(sent_json(&app), [json!({"type": "workspace_list"})]);
     let frame = render(&mut app, 100, 30);
-    assert!(frame.contains("● default"), "{frame}");
+    assert!(frame.contains("release · "), "{frame}");
     type_text(&mut app, "rel");
     let action = app.on_key(press(KeyCode::Enter), false).unwrap();
-    assert_eq!(action, Action::OpenWorkspace("w2".into()));
+    assert_eq!(action, Action::OpenPlace("w2#t9".into()));
     app.perform(action).await;
     assert_eq!(
         sent_json(&app),
@@ -1409,7 +1418,10 @@ async fn workspaces_switch_rename_and_go() {
         tabs: vec![tab("t9", "api", &["a9"])],
     };
     app.on_update(Update::Reply(
-        Reply::WorkspaceOpened { fresh: false },
+        Reply::WorkspaceOpened {
+            fresh: false,
+            tab: None,
+        },
         Ok(ServerMessage::WorkspaceOpened {
             client_ref: None,
             workspace: Box::new(other),
@@ -1424,7 +1436,7 @@ async fn workspaces_switch_rename_and_go() {
         "a full snapshot brings its questions and jobs"
     );
 
-    app.perform(Action::NewWorkspace).await;
+    app.perform(Action::NewSession).await;
     type_text(&mut app, "spike");
     key(&mut app, KeyCode::Enter).await;
     assert_eq!(
@@ -1440,7 +1452,10 @@ async fn workspaces_switch_rename_and_go() {
         tabs: Vec::new(),
     };
     app.on_update(Update::Reply(
-        Reply::WorkspaceOpened { fresh: true },
+        Reply::WorkspaceOpened {
+            fresh: true,
+            tab: None,
+        },
         Ok(ServerMessage::WorkspaceOpened {
             client_ref: None,
             workspace: Box::new(fresh),
@@ -1456,6 +1471,170 @@ async fn workspaces_switch_rename_and_go() {
     assert!(render(&mut app, 100, 30).contains("spike"));
 }
 
+/// Two folders in one session: `project` with two tabs, `api` with one.
+fn two_workspaces() -> App {
+    let mut api = tab("t3", "server", &["a3"]);
+    api.cwd = "/work/api".into();
+    let tabs = vec![tab(TAB, "project", &[AGENT]), api, tab("t2", "docs", &[])];
+    let mut state = snapshot();
+    let mut here = summary(WORKSPACE, "default");
+    here.folders = vec![
+        FolderView {
+            path: project(),
+            name: "project".into(),
+            tabs: 2,
+            active_tab: Some(TAB.into()),
+            model: None,
+        },
+        FolderView {
+            path: "/work/api".into(),
+            name: "api".into(),
+            tabs: 1,
+            active_tab: Some("t3".into()),
+            model: Some("lora/fast".into()),
+        },
+    ];
+    state.workspaces = vec![here];
+    app_with(state, workspace(tabs))
+}
+
+#[tokio::test]
+async fn the_tab_bar_holds_one_workspace() {
+    let mut app = two_workspaces();
+    let frame = render(&mut app, 120, 26);
+    let header = frame.lines().next().unwrap();
+    assert!(header.contains("1 project ×  2 docs "), "{header}");
+    assert!(!header.contains("server"), "{header}");
+
+    app.perform(Action::NextTab).await;
+    assert_eq!(app.tab().name, "docs", "the next one on the same folder");
+    app.perform(Action::NextTab).await;
+    assert_eq!(app.tab().name, "project", "and around");
+    let action = app.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT), false);
+    app.perform(action.unwrap()).await;
+    assert_eq!(app.tab().name, "docs", "numbers are the tab bar's");
+    let frame = render(&mut app, 120, 26);
+    let (x, y) = find(&frame, "1 project");
+    let action = click(&mut app, x, y, MouseButton::Left).unwrap();
+    app.perform(action).await;
+    sent(&app);
+    app.perform(Action::MoveTab(1)).await;
+    assert_eq!(
+        sent_json(&app),
+        [json!({"type": "tab_move", "tab": TAB, "index": 2})],
+        "past the other workspace's tab"
+    );
+
+    app.perform(Action::Places).await;
+    let frame = render(&mut app, 120, 26);
+    assert!(frame.contains("● project"), "{frame}");
+    type_text(&mut app, "api");
+    key(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.tab().name, "server");
+    let header = render(&mut app, 120, 26);
+    let header = header.lines().next().unwrap().trim_end();
+    assert!(header.ends_with("default › api"), "{header}");
+    assert!(header.contains("1 server"), "{header}");
+}
+
+#[tokio::test]
+async fn new_agents_use_the_models_set_for_their_place() {
+    let mut app = two_workspaces();
+    let index = app.tabs.iter().position(|t| t.name == "docs").unwrap();
+    app.perform(Action::GoTab(index)).await;
+    assert_eq!(app.current_model(), "lora/smart", "the one picked last");
+    sent(&app);
+    type_text(&mut app, "/model workspace lora/fast");
+    key(&mut app, KeyCode::Enter).await;
+    type_text(&mut app, "/model session default");
+    key(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        sent_json(&app),
+        [
+            json!({"type": "default_model", "workspace": WORKSPACE, "folder": project(),
+                   "model": "lora/fast"}),
+            json!({"type": "default_model", "workspace": WORKSPACE, "folder": null,
+                   "model": null}),
+        ]
+    );
+    let mut here = summary(WORKSPACE, "default");
+    here.model = Some("lora/deep".into());
+    app.on_message(ServerMessage::WorkspaceUpdated { workspace: here });
+    assert_eq!(app.current_model(), "lora/deep");
+}
+
+#[tokio::test]
+async fn rewinding_brings_the_prompt_back() {
+    let mut app = app();
+    a_turn(&mut app);
+    type_text(&mut app, "/rewind");
+    app.on_key(press(KeyCode::Esc), false);
+    key(&mut app, KeyCode::Enter).await;
+    let points = json!({"points": [
+        {"entry": 0, "kind": "prompt", "text": "fix the tests", "after": null, "parent": null,
+         "current": true},
+        {"entry": 3, "kind": "answer", "text": "Done.", "after": 3, "parent": 0, "current": true},
+        {"entry": 4, "kind": "prompt", "text": "now the docs", "after": 3, "parent": 3,
+         "current": true},
+    ]});
+    let rest = Rest::Tree {
+        agent: AGENT.into(),
+        branch: Branch::Rewind,
+    };
+    app.on_update(Update::Rest(rest, Ok(points)));
+    let frame = render(&mut app, 100, 26);
+    assert!(frame.contains("● › now the docs"), "{frame}");
+    sent(&app);
+    key(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        sent_json(&app),
+        [json!({"type": "rewind", "agent": AGENT, "entry": 3})]
+    );
+    let ack = ServerMessage::Ack {
+        client_ref: None,
+        agent: Some(AGENT.into()),
+        tab: Some(TAB.into()),
+        workspace: None,
+        attachments: Vec::new(),
+    };
+    let draft = "now the docs".to_owned();
+    app.on_update(Update::Reply(Reply::Rewound { draft }, Ok(ack)));
+    assert_eq!(app.editor.text(), "now the docs");
+
+    emit(&mut app, Event::HistoryChanged);
+    assert!(app.shown().unwrap().transcript.is_empty(), "read again");
+    answer_history(&mut app);
+}
+
+#[tokio::test]
+async fn a_stopped_response_can_leave_the_context() {
+    let mut app = app();
+    let mut message = Message::assistant(vec![Block::text("Half an ans")]);
+    message.stopped = Some(true);
+    emit(
+        &mut app,
+        Event::AssistantMessage {
+            message,
+            entry: Some(1),
+        },
+    );
+    let frame = render(&mut app, 100, 26);
+    let (x, y) = find(&frame, "■ stopped");
+    sent(&app);
+    let action = click(&mut app, x, y, MouseButton::Left).unwrap();
+    app.perform(action).await;
+    type_text(&mut app, "/keep");
+    app.on_key(press(KeyCode::Esc), false);
+    key(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        sent_json(&app),
+        [
+            json!({"type": "keep_stopped", "agent": AGENT, "entry": 1, "keep": false}),
+            json!({"type": "keep_stopped", "agent": AGENT, "entry": null, "keep": true}),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn welcome_screen() {
     let mut app = app_with(snapshot(), workspace(vec![tab(TAB, "project", &[])]));
@@ -1468,7 +1647,7 @@ async fn welcome_screen() {
     assert!(frame.contains(&banner));
     assert!(frame.contains("(  (oo)  )"), "the small pig fits 30 rows");
     assert!(frame.contains("lora/smart"));
-    assert!(frame.contains("space   default"));
+    assert!(frame.contains("in      default › "));
     let frame = render(&mut app, 160, 44);
     assert!(frame.contains("▀"), "the illustrated pig needs room");
     assert!(frame.contains("Describe a task and press Enter"));

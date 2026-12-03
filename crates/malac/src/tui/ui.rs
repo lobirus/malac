@@ -102,17 +102,25 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
         },
         _ => None,
     };
-    let tabs: Vec<TabInfo> = (0..app.tabs.len())
-        .map(|i| TabInfo {
+    let shown = app.folder_tabs();
+    let tabs: Vec<TabInfo> = shown
+        .iter()
+        .map(|&i| TabInfo {
             label: app.tab_label(i),
             mark: app.tab_mark(i),
         })
         .collect();
-    let right = match app.connection_name() {
-        Some(name) => format!("{name} › {}", app.workspace_name),
-        None => app.workspace_name.clone(),
-    };
-    let (line, spots) = bars::header(highlighted, &tabs, app.active, &right, area.width);
+    let active = shown.iter().position(|&i| i == app.active).unwrap_or(0);
+    let mut right = vec![app.place(), app.folder_label()];
+    if let Some(name) = app.connection_name() {
+        right.insert(0, format!("{name} › {}", right[0]));
+    }
+    let (line, mut spots) = bars::header(highlighted, &tabs, active, &right, area.width);
+    for (_, _, target) in &mut spots {
+        if let Target::Tab(index) | Target::CloseTab(index) = target {
+            *index = shown[*index];
+        }
+    }
     frame.render_widget(Paragraph::new(line), area);
     app.geometry.titles = spots
         .iter()
@@ -445,10 +453,7 @@ fn welcome_text(app: &App) -> Vec<(Line<'static>, Option<Action>)> {
             Span::styled(value, style),
         ])
     };
-    lines.push((
-        field("space", app.workspace_name.clone(), Style::new()),
-        Some(Action::Workspaces),
-    ));
+    lines.push((field("in", app.place(), Style::new()), Some(Action::Places)));
     lines.push((field("model", model, Style::new()), Some(Action::PickModel)));
     let mode = app.tab().mode;
     let mode_style = if mode == malac_core::permission::Mode::Autopilot {
@@ -682,18 +687,15 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     lines.push((Line::default(), None));
-    lines.push(heading("Workspace"));
-    lines.push((
-        Line::raw(app.workspace_name.clone()),
-        Some(Action::Workspaces),
-    ));
-    let tabs = match app.tabs.len() {
-        1 => "1 tab".to_owned(),
-        n => format!("{n} tabs"),
+    lines.push(heading("Session"));
+    lines.push((Line::raw(app.workspace_name.clone()), Some(Action::Places)));
+    let tabs = match app.folder_tabs().len() {
+        1 => format!("{} · 1 tab", app.folder_label()),
+        n => format!("{} · {n} tabs", app.folder_label()),
     };
     lines.push((
         Line::styled(format!("{tabs} · daemon {}", app.daemon.version), t.dim()),
-        Some(Action::Workspaces),
+        Some(Action::Places),
     ));
     if let Some(url) = app.backend.web_urls().first() {
         lines.push((Line::default(), None));
@@ -1025,7 +1027,11 @@ fn draw_overlay(frame: &mut Frame, app: &mut App) {
     match &mut app.overlay {
         Some(Overlay::Menu(menu)) => menu::draw(frame, menu, anchor, hits),
         Some(
-            Overlay::Models(p) | Overlay::Sessions(p) | Overlay::Agents(p) | Overlay::Workspaces(p),
+            Overlay::Models(p)
+            | Overlay::Conversations(p)
+            | Overlay::Agents(p)
+            | Overlay::Places(p)
+            | Overlay::Branches(p),
         ) => p.draw(frame, hits),
         Some(Overlay::AgentMap(map)) => map.draw(frame, hits),
         Some(Overlay::Folder(browser)) => browser.draw(frame, hits),

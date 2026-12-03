@@ -55,7 +55,10 @@ impl App {
             KeyCode::Left if alt => return Some(Action::PrevTab),
             KeyCode::Right if alt => return Some(Action::NextTab),
             KeyCode::Char(c @ '1'..='9') if alt => {
-                return Some(Action::GoTab(c as usize - '1' as usize));
+                let tabs = self.folder_tabs();
+                return tabs
+                    .get(c as usize - '1' as usize)
+                    .map(|&i| Action::GoTab(i));
             }
             KeyCode::Char('m') if alt => return Some(Action::Menu),
             KeyCode::BackTab => return Some(Action::CycleMode),
@@ -145,9 +148,10 @@ impl App {
         let outcome = match self.overlay.as_mut()? {
             Overlay::Menu(menu) => menu.key(key),
             Overlay::Models(p)
-            | Overlay::Sessions(p)
+            | Overlay::Conversations(p)
             | Overlay::Agents(p)
-            | Overlay::Workspaces(p) => p.key(key),
+            | Overlay::Places(p)
+            | Overlay::Branches(p) => p.key(key),
             Overlay::AgentMap(map) => map.key(key),
             Overlay::Folder(browser) => browser.key(key),
             Overlay::Jobs(view) => view.key(key, &jobs),
@@ -504,7 +508,17 @@ impl App {
             Slash::Agents => Action::Agents,
             Slash::Compact => Action::Compact,
             Slash::Clear => Action::NewAgent,
-            Slash::Resume("") | Slash::Sessions => Action::Sessions,
+            Slash::DefaultModel(scope, "") => Action::PickDefaultModel(scope),
+            Slash::DefaultModel(scope, "default") => Action::SetDefaultModel(scope, None),
+            Slash::DefaultModel(scope, spec) => {
+                Action::SetDefaultModel(scope, Some(spec.to_owned()))
+            }
+            Slash::Tree => Action::Branches(Branch::Tree),
+            Slash::Rewind(_) => Action::Branches(Branch::Rewind),
+            Slash::Fork(_) => Action::Branches(Branch::Fork),
+            Slash::KeepStopped(keep) => Action::KeepStopped(keep),
+            Slash::Sessions => Action::Places,
+            Slash::Resume("") => Action::Conversations,
             Slash::Resume(id) => Action::Resume(id.to_owned()),
             Slash::Cost => Action::ShowCost,
             Slash::Mcp => Action::ShowMcp,

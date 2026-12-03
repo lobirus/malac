@@ -1,6 +1,11 @@
 //! Workspaces on disk: `~/.malac/workspaces/<id>.json`, plus
-//! `~/.malac/state.json`, which remembers the last used workspace.
+//! `~/.malac/state.json`, which remembers what was last used.
+//!
+//! What front ends call a session is a [`Workspace`] here and on the wire,
+//! and what they call a workspace is one of its folders with the tabs open
+//! on it. The names stay for the apps already installed.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +14,7 @@ use chrono::{DateTime, Utc};
 use malac_core::event::AgentId;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{TabId, TabOptions, WorkspaceId};
+use crate::protocol::{FolderView, TabId, TabOptions, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -17,8 +22,24 @@ pub struct Workspace {
     pub name: String,
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
+    /// The model for new agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What is remembered about the folders its tabs are, or were, open on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<PathBuf, Folder>,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    /// The tab last used there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab: Option<TabId>,
+    /// The model for new agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A project: a directory with its own runtime, and the top-level agents
@@ -44,6 +65,8 @@ impl Workspace {
             name: name.to_owned(),
             tabs: Vec::new(),
             active_tab: None,
+            model: None,
+            folders: BTreeMap::new(),
             created: now,
             updated: now,
         }
@@ -55,6 +78,44 @@ impl Workspace {
 
     pub fn tab_mut(&mut self, id: &str) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Makes a tab the one in use, in the workspace and in its folder.
+    pub fn activate(&mut self, id: &str) {
+        self.active_tab = Some(id.to_owned());
+        if let Some(cwd) = self.tab(id).map(|t| t.cwd.clone()) {
+            self.folders.entry(cwd).or_default().active_tab = Some(id.to_owned());
+        }
+    }
+
+    pub fn tabs_in(&self, folder: &Path) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(move |t| t.cwd == folder)
+    }
+
+    /// The tab last used in a folder, else its first.
+    pub fn tab_in(&self, folder: &Path) -> Option<&Tab> {
+        self.folders
+            .get(folder)
+            .and_then(|f| self.tab(f.active_tab.as_deref()?))
+            .or_else(|| self.tabs_in(folder).next())
+    }
+
+    /// The folders with tabs, in the order they were opened.
+    pub fn folder_views(&self) -> Vec<FolderView> {
+        let mut views: Vec<FolderView> = Vec::new();
+        for tab in &self.tabs {
+            if views.iter().any(|v| v.path == tab.cwd) {
+                continue;
+            }
+            views.push(FolderView {
+                name: folder_name(&tab.cwd),
+                tabs: self.tabs_in(&tab.cwd).count(),
+                active_tab: self.tab_in(&tab.cwd).map(|t| t.id.clone()),
+                model: self.folders.get(&tab.cwd).and_then(|f| f.model.clone()),
+                path: tab.cwd.clone(),
+            });
+        }
+        views
     }
 
     pub fn touch(&mut self) {
@@ -83,9 +144,26 @@ impl Tab {
     }
 }
 
+pub fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     last_workspace: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picked: Option<PickedModel>,
+}
+
+/// The model the user last picked, and the configuration's at the time:
+/// changing that one later is the more recent choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedModel {
+    pub model: String,
+    pub configured: Option<String>,
 }
 
 /// Reads and writes workspace files under a malac home directory.
@@ -151,20 +229,39 @@ impl Store {
         }
     }
 
-    pub fn last(&self) -> Option<WorkspaceId> {
+    fn state(&self) -> State {
         fs::read_to_string(self.home.join("state.json"))
             .ok()
-            .and_then(|text| serde_json::from_str::<State>(&text).ok())?
-            .last_workspace
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn last(&self) -> Option<WorkspaceId> {
+        self.state().last_workspace
     }
 
     pub fn set_last(&self, id: Option<&str>) -> Result<()> {
-        let state = State {
+        self.save_state(&State {
             last_workspace: id.map(str::to_owned),
-        };
+            ..self.state()
+        })
+    }
+
+    pub fn picked_model(&self) -> Option<PickedModel> {
+        self.state().picked
+    }
+
+    pub fn set_picked_model(&self, picked: Option<PickedModel>) -> Result<()> {
+        self.save_state(&State {
+            picked,
+            ..self.state()
+        })
+    }
+
+    fn save_state(&self, state: &State) -> Result<()> {
         write_atomic(
             &self.home.join("state.json"),
-            &serde_json::to_vec_pretty(&state)?,
+            &serde_json::to_vec_pretty(state)?,
         )
     }
 }

@@ -12,6 +12,7 @@ use malac_core::message::{Message, Role, Usage};
 use malac_core::permission::Decision;
 use malac_core::session::DecisionRecord;
 use malac_core::shared::{SharedFile, parse_tags};
+use malac_core::tree::EntryId;
 use malac_core::{AgentSnapshot, Block};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -80,6 +81,12 @@ pub enum Entry {
     Agent(AgentCard),
     Todos(Vec<Todo>),
     Notice(Level, String),
+    /// Where the user stopped a response, and whether what was ready of it
+    /// stays in the model's context.
+    Stopped {
+        entry: Option<EntryId>,
+        keep: bool,
+    },
     Compacted,
     Footer(String),
     /// Output of a slash command or menu action.
@@ -152,6 +159,7 @@ impl Entry {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Entry::Notice(_, message) => message.clone(),
+            Entry::Stopped { keep, .. } => stopped_text(*keep).into(),
             Entry::Compacted => "conversation compacted".into(),
             Entry::Info(lines) => lines
                 .iter()
@@ -446,11 +454,13 @@ impl Transcript {
     pub fn load(
         &mut self,
         history: &[Message],
+        entries: &[EntryId],
         decisions: &[DecisionRecord],
         summarize: impl Fn(&str, &Value) -> String,
     ) {
         let mut calls: HashMap<String, usize> = HashMap::new();
-        for message in history {
+        for (index, message) in history.iter().enumerate() {
+            let at = entries.get(index).copied();
             let mut typed = Vec::new();
             let mut attached = Vec::new();
             for block in &message.content {
@@ -520,6 +530,9 @@ impl Transcript {
             if !typed.is_empty() || !attached.is_empty() {
                 let text = attach::user_text(&typed.join("\n"), &attached);
                 self.push(Entry::User(text));
+            }
+            if let Some(keep) = message.stopped {
+                self.push(Entry::Stopped { entry: at, keep });
             }
         }
         for record in decisions {
@@ -631,7 +644,7 @@ impl AgentView {
                 }
             }
             Event::ToolCallStreaming { tool } => self.writing = Some(tool.clone()),
-            Event::AssistantMessage { message } => {
+            Event::AssistantMessage { message, entry } => {
                 self.writing = None;
                 if !std::mem::take(&mut t.streamed) {
                     for block in &message.content {
@@ -649,7 +662,15 @@ impl AgentView {
                         }
                     }
                 }
+                if let Some(keep) = message.stopped {
+                    t.push(Entry::Stopped {
+                        entry: *entry,
+                        keep,
+                    });
+                }
             }
+            // The whole conversation is read again.
+            Event::HistoryChanged => {}
             Event::PermissionRequested {
                 request_id,
                 call_id,
@@ -811,6 +832,16 @@ impl Agents {
         self.views.entry(id).or_insert(view)
     }
 
+    /// Empties an agent's view until [`Agents::loaded`] fills it again.
+    pub fn reload(&mut self, id: &str) {
+        if let Some(view) = self.views.get_mut(id) {
+            let cwd = view.transcript.cwd.clone();
+            view.transcript = Transcript::new(&cwd);
+            view.pending = Some(Vec::new());
+            view.context = 0;
+        }
+    }
+
     /// Direct children of `id`, oldest first.
     pub fn children<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a AgentView> + 'a {
         self.order
@@ -875,7 +906,7 @@ impl Agents {
     pub fn loaded(
         &mut self,
         id: &str,
-        history: &[Message],
+        (history, entries): (&[Message], &[EntryId]),
         decisions: &[DecisionRecord],
         usage: Option<Usage>,
         summarize: impl Fn(&str, &Value) -> String,
@@ -888,7 +919,7 @@ impl Agents {
         };
         // Cards of subagents that started meanwhile go after the history.
         let interim = std::mem::take(&mut view.transcript.items);
-        view.transcript.load(history, decisions, summarize);
+        view.transcript.load(history, entries, decisions, summarize);
         // A prompt that began while the history was read is in both.
         let started = buffered.iter().find_map(|e| match &e.event {
             Event::UserMessage { text } => Some(text),
@@ -1100,6 +1131,10 @@ fn render(entry: &Entry, cwd: &str, ctx: &Ctx<'_>) -> Rendered {
                 out.row(Line::from(spans), RowText { inset: 2, join });
             }
         }
+        Entry::Stopped { keep, .. } => {
+            let line = text::truncate(&format!("  ■ {}", stopped_text(*keep)), width).into_owned();
+            out.push(Line::styled(line, t.fg(t.warning)), 4);
+        }
         Entry::Compacted => {
             let label = " conversation compacted ";
             let side = width.saturating_sub(text::width(label)) / 2;
@@ -1219,6 +1254,13 @@ fn render_shared(tool: &ToolCall, files: &[SharedFile], width: usize, out: &mut 
             Span::styled(detail, t.dim()),
         ];
         out.push(text::truncate_line(Line::from(row), width), 6);
+    }
+}
+
+fn stopped_text(keep: bool) -> &'static str {
+    match keep {
+        true => "stopped · what was ready stays in the context · click to remove it",
+        false => "stopped · removed from the context · click to put it back",
     }
 }
 
@@ -1513,6 +1555,7 @@ mod tests {
                 Entry::Agent(_) => "agent",
                 Entry::Todos(_) => "todos",
                 Entry::Notice(..) => "notice",
+                Entry::Stopped { .. } => "stopped",
                 Entry::Compacted => "compacted",
                 Entry::Footer(_) => "footer",
                 Entry::Info(_) => "info",
@@ -1749,6 +1792,7 @@ mod tests {
             "m",
             Event::AssistantMessage {
                 message: Message::assistant(vec![Block::text("All done.")]),
+                entry: None,
             },
         ));
         assert_eq!(kinds(&agents, "m"), vec!["assistant"]);
@@ -1782,7 +1826,7 @@ mod tests {
             ]),
         ];
         let mut transcript = Transcript::new("/work");
-        transcript.load(&history, &[], |name, input| {
+        transcript.load(&history, &[], &[], |name, input| {
             format!("{name}:{}", input["path"])
         });
         let entries: Vec<String> = transcript
@@ -1831,7 +1875,7 @@ mod tests {
             record("c2", Decision::Deny, "this computer"),
         ];
         let mut transcript = Transcript::new("/work");
-        transcript.load(&history, &decisions, |_, input| {
+        transcript.load(&history, &[], &decisions, |_, input| {
             input["command"].as_str().unwrap_or_default().to_owned()
         });
         let tools: Vec<&ToolCall> = transcript
@@ -1875,7 +1919,7 @@ mod tests {
             Message::assistant(vec![Block::text("Done.")]),
             Message::user_text("second"),
         ];
-        agents.loaded("m", &history, &[], None, |_, _| String::new());
+        agents.loaded("m", (&history, &[]), &[], None, |_, _| String::new());
         assert!(agents.get("m").unwrap().pending.is_none());
         assert_eq!(
             kinds(&agents, "m"),

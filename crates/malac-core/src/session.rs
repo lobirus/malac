@@ -208,10 +208,11 @@ pub fn continue_with(messages: &mut Vec<Message>, message: Message) {
     }
 }
 
-/// Copies the branch that ends at `entry` into a new session, and returns
-/// its id.
+/// Copies the branch that ends at `entry` (default: where the conversation
+/// is) into a new session, and returns its id.
 pub fn fork(id: &str, entry: Option<EntryId>) -> Result<AgentId> {
     let source = load(id)?;
+    let entry = entry.or(source.tree.head());
     if !source.tree.can_continue_after(entry) {
         bail!("the conversation cannot continue from there");
     }

@@ -46,9 +46,19 @@ pub enum Reply {
     TabCreated {
         placeholder: bool,
     },
-    /// A workspace to switch to; `fresh` when this terminal created it.
+    /// A session to switch to, and its tab to show; `fresh` when this
+    /// terminal created it.
     WorkspaceOpened {
         fresh: bool,
+        tab: Option<TabId>,
+    },
+    /// The conversation went back; `draft` is the prompt to change.
+    Rewound {
+        draft: String,
+    },
+    /// The conversation was copied into a new tab.
+    Forked {
+        draft: String,
     },
     Workspaces,
     Snapshot,
@@ -85,6 +95,11 @@ struct SpeechStop {
 pub enum Rest {
     History {
         agent: AgentId,
+    },
+    /// Where a conversation can go back to.
+    Tree {
+        agent: AgentId,
+        branch: Branch,
     },
     /// The `@` index of a folder on the daemon's machine.
     Files {
@@ -536,9 +551,15 @@ impl Backend {
         }
     }
 
-    /// Connects to another daemon and opens a workspace there: `workspace`,
-    /// else the one it used last. The event loop takes the connection over.
-    pub fn switch(&self, endpoint: Endpoint, workspace: Option<String>, cwd: PathBuf) {
+    /// Connects to another daemon and opens `workspace` and `tab` there, else
+    /// the ones it used last. The event loop takes the connection over.
+    pub fn switch(
+        &self,
+        endpoint: Endpoint,
+        workspace: Option<String>,
+        tab: Option<String>,
+        cwd: PathBuf,
+    ) {
         let connections = self.connections.clone();
         let updates = self.updates.clone();
         tokio::spawn(async move {
@@ -547,6 +568,7 @@ impl Backend {
                 let launched = client
                     .launch(Launch {
                         workspace: workspace.map_or(WorkspaceChoice::Last, WorkspaceChoice::Open),
+                        tab,
                         cwd,
                         ..Default::default()
                     })
@@ -596,6 +618,14 @@ impl Backend {
         };
         self.get(format!("/api/sessions/{agent}"), rest);
         true
+    }
+
+    pub fn tree(&self, agent: &str, branch: Branch) {
+        let rest = Rest::Tree {
+            agent: agent.to_owned(),
+            branch,
+        };
+        self.get(format!("/api/sessions/{agent}/tree"), rest);
     }
 
     /// Asks the daemon for saved sessions, newest first.
@@ -788,22 +818,29 @@ impl App {
                     self.show_agent(&tab, &agent);
                 } else {
                     // The daemon opened it in a tab this terminal has not heard of yet.
-                    self.resync();
+                    self.arrive(tab, String::new());
                 }
             }
+            (Reply::Forked { draft }, ServerMessage::Ack { tab: Some(tab), .. }) => {
+                self.arrive(tab, draft);
+            }
+            (Reply::Rewound { draft }, ServerMessage::Ack { .. }) => self.rewound(draft),
             (Reply::TabCreated { placeholder }, ServerMessage::Ack { tab: Some(tab), .. }) => {
                 self.created(tab, placeholder);
             }
             (
-                Reply::WorkspaceOpened { fresh },
+                Reply::WorkspaceOpened { fresh, tab },
                 ServerMessage::WorkspaceOpened { workspace, .. },
             ) => {
                 self.opened_workspace(&workspace, fresh);
+                if let Some(index) = tab.and_then(|id| self.tab_index(&id)) {
+                    self.switch_tab(index);
+                }
             }
             (Reply::Workspaces, ServerMessage::Workspaces { workspaces, .. }) => {
                 self.workspaces = workspaces;
-                let rows = self.workspace_rows();
-                if let Some(Overlay::Workspaces(picker)) = &mut self.overlay {
+                let rows = self.place_rows();
+                if let Some(Overlay::Places(picker)) = &mut self.overlay {
                     picker.set_rows(rows);
                 }
             }
@@ -890,11 +927,7 @@ impl App {
     /// A tab this terminal asked for exists.
     fn created(&mut self, id: TabId, placeholder: bool) {
         if !placeholder {
-            match self.tab_index(&id) {
-                Some(index) => self.switch_tab(index),
-                None => self.focus_tab = Some(id),
-            }
-            return;
+            return self.arrive(id, String::new());
         }
         let Some(stand_in) = self.tabs.iter().position(|t| t.id.is_none() && t.creating) else {
             return;
@@ -927,7 +960,7 @@ impl App {
         if fresh && workspace.tabs.is_empty() {
             self.create_tab_for(self.active);
         }
-        self.flash_ok(format!("workspace {}", workspace.name));
+        self.flash_ok(format!("session {}", workspace.name));
     }
 
     pub(super) fn on_rest(&mut self, rest: Rest, result: Result<Value, String>) {
@@ -976,21 +1009,31 @@ impl App {
                 let saved = result.unwrap_or_default();
                 let history: Vec<malac_core::Message> =
                     serde_json::from_value(saved["history"].clone()).unwrap_or_default();
+                let entries: Vec<malac_core::tree::EntryId> =
+                    serde_json::from_value(saved["entries"].clone()).unwrap_or_default();
                 let decisions: Vec<malac_core::session::DecisionRecord> =
                     serde_json::from_value(saved["decisions"].clone()).unwrap_or_default();
                 let usage = serde_json::from_value(saved["usage"].clone()).ok();
                 let tools = self.tools.clone();
-                self.agents
-                    .loaded(&agent, &history, &decisions, usage, |name, input| {
-                        summarize(&tools, name, input)
-                    });
+                self.agents.loaded(
+                    &agent,
+                    (&history, &entries),
+                    &decisions,
+                    usage,
+                    |name, input| summarize(&tools, name, input),
+                );
             }
+            (Rest::Tree { agent, branch }, Ok(value)) => {
+                let points = serde_json::from_value(value["points"].clone()).unwrap_or_default();
+                self.show_branches(&agent, branch, points);
+            }
+            (Rest::Tree { .. }, Err(err)) => self.flash(err),
             (Rest::Sessions, Ok(value)) => {
                 self.sessions =
                     serde_json::from_value(value["sessions"].clone()).unwrap_or_default();
                 self.recent = recent_sessions(&self.tab_cwd(), &self.tabs, &self.sessions);
-                let rows = self.session_rows();
-                if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
+                let rows = self.conversation_rows();
+                if let Some(Overlay::Conversations(picker)) = &mut self.overlay {
                     picker.set_rows(rows);
                 }
             }
@@ -1000,10 +1043,12 @@ impl App {
                 self.discovered =
                     serde_json::from_value(value["providers"].clone()).unwrap_or_default();
                 self.discovering = false;
-                let rows = self.model_rows();
-                if let Some(Overlay::Models(picker)) = &mut self.overlay {
-                    picker.set_rows(rows);
+                if let Some(Overlay::Models(mut picker)) =
+                    self.overlay.take_if(|o| matches!(o, Overlay::Models(_)))
+                {
+                    picker.set_rows(self.model_rows(picker.kind));
                     picker.note.clear();
+                    self.overlay = Some(Overlay::Models(picker));
                 }
             }
             (Rest::Tools, Ok(value)) => {

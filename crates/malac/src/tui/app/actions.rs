@@ -1,8 +1,11 @@
 //! Everything the user can ask for, and the menus and lists that offer it.
 
+use super::branches::Branch;
 use super::*;
 use crate::connections::{self, Connections};
+use crate::daemon::store::folder_name;
 use crate::protocol::{Command, TabSpec};
+use crate::repl::Scope;
 use malac_core::config::KeepAwake;
 
 /// Everything the user can ask for, from a key, a click, a menu or a command.
@@ -27,9 +30,13 @@ pub enum Action {
     PasteImage,
     CopySelection,
     PickModel,
+    /// The model of new agents in this workspace or session.
+    PickDefaultModel(Scope),
+    SetDefaultModel(Scope, Option<String>),
     CycleMode,
     TabMenu,
-    Sessions,
+    /// Saved conversations, to open one.
+    Conversations,
     Stop,
     Menu,
     Quit,
@@ -49,12 +56,18 @@ pub enum Action {
     StepAgent(isize),
     ShowTabAgent(AgentId),
     CloseAgent,
-    NewWorkspace,
-    Workspaces,
-    OpenWorkspace(String),
-    RenameWorkspace,
-    DeleteWorkspace,
-    ForceDeleteWorkspace(String),
+    NewSession,
+    /// Sessions and their workspaces, to go to one.
+    Places,
+    OpenPlace(String),
+    RenameSession,
+    DeleteSession,
+    ForceDeleteSession(String),
+    /// The points of the conversation to continue from.
+    Branches(Branch),
+    TakeBranch(Branch, String),
+    /// Whether the latest stopped response stays in the model's context.
+    KeepStopped(bool),
     /// A name typed into a one-line prompt.
     Named(Ask, String),
     Compact,
@@ -123,11 +136,21 @@ impl App {
                 Item::new("New tab here", 'n', Action::NewTab).hint("^T"),
                 Item::new("Open folder…", 'f', Action::FolderDialog).hint("/cd"),
                 self.repository_item(),
-                Item::new("Open session…", 'o', Action::Sessions).hint("F7"),
+                Item::new("Open conversation…", 'o', Action::Conversations).hint("F7"),
                 Item::new("Rename tab…", 'r', Action::RenameTab).enabled(tab.id.is_some()),
                 Item::new("Close tab", 't', Action::CloseTab(self.active))
                     .hint("^W")
                     .enabled(self.tabs.len() > 1),
+                Item::separator(),
+                Item::new("Conversation tree…", 'v', Action::Branches(Branch::Tree))
+                    .hint("/tree")
+                    .enabled(has_agent),
+                Item::new("Rewind…", 'i', Action::Branches(Branch::Rewind))
+                    .hint("/rewind")
+                    .enabled(has_agent),
+                Item::new("Fork into a new tab…", 'k', Action::Branches(Branch::Fork))
+                    .hint("/fork")
+                    .enabled(has_agent),
                 Item::separator(),
                 Item::new("New agent in this tab", 'a', Action::NewAgent).hint("^N"),
                 Item::new("Compact conversation", 'c', Action::Compact).enabled(has_agent),
@@ -140,10 +163,10 @@ impl App {
                 )
                 .hint("/malac"),
                 Item::separator(),
-                Item::new("New workspace…", 'w', Action::NewWorkspace),
-                Item::new("Switch workspace…", 's', Action::Workspaces),
-                Item::new("Rename workspace…", 'e', Action::RenameWorkspace),
-                Item::new("Delete workspace…", 'd', Action::DeleteWorkspace),
+                Item::new("New session…", 'w', Action::NewSession),
+                Item::new("Go to session or workspace…", 's', Action::Places),
+                Item::new("Rename session…", 'e', Action::RenameSession),
+                Item::new("Delete session…", 'd', Action::DeleteSession),
                 Item::separator(),
                 Item::new("Quit", 'q', Action::Quit).hint("F10"),
             ],
@@ -160,6 +183,17 @@ impl App {
                 for spec in configured.into_iter().take(12) {
                     let checked = spec == current;
                     items.push(Item::plain(spec.clone(), Action::SetModel(spec)).checked(checked));
+                }
+                items.push(Item::separator());
+                for (label, key, scope) in [
+                    ("New agents in this workspace…", 'w', Scope::Workspace),
+                    ("New agents in this session…", 's', Scope::Session),
+                ] {
+                    let set = self.scope_model(scope);
+                    items.push(
+                        Item::new(label, key, Action::PickDefaultModel(scope))
+                            .hint(set.as_deref().unwrap_or("last picked")),
+                    );
                 }
                 items
             }
@@ -441,10 +475,13 @@ impl App {
     }
 
     fn tab_menu_items(&self) -> Vec<Item> {
-        let mut items: Vec<Item> = (0..self.tabs.len())
-            .map(|i| {
-                let label = format!("{} {}", i + 1, self.tab_label(i));
-                let key = char::from_digit((i + 1) as u32, 10).unwrap_or(' ');
+        let mut items: Vec<Item> = self
+            .folder_tabs()
+            .into_iter()
+            .enumerate()
+            .map(|(n, i)| {
+                let label = format!("{} {}", n + 1, self.tab_label(i));
+                let key = char::from_digit((n + 1) as u32, 10).unwrap_or(' ');
                 Item::new(label, key, Action::GoTab(i)).checked(i == self.active)
             })
             .collect();
@@ -456,12 +493,12 @@ impl App {
         items.push(
             Item::new("Move left", 'l', Action::MoveTab(-1))
                 .hint("^⇧PgUp")
-                .enabled(self.active > 0),
+                .enabled(self.neighbour(-1).is_some()),
         );
         items.push(
             Item::new("Move right", 'g', Action::MoveTab(1))
                 .hint("^⇧PgDn")
-                .enabled(self.active + 1 < self.tabs.len()),
+                .enabled(self.neighbour(1).is_some()),
         );
         items.push(
             Item::new("Close tab", 'w', Action::CloseTab(self.active))
@@ -479,14 +516,27 @@ impl App {
             None => tab
                 .model
                 .clone()
-                .or_else(|| self.default_model.clone())
+                .or_else(|| self.inherited_model())
                 .unwrap_or_default(),
         }
     }
 
-    pub fn model_rows(&self) -> Vec<Row> {
-        let current = self.current_model();
+    pub fn model_rows(&self, kind: PickKind) -> Vec<Row> {
         let mut rows = Vec::new();
+        let current = match kind {
+            PickKind::DefaultModel(scope) => {
+                let set = self.scope_model(scope);
+                rows.push(Row {
+                    group: String::new(),
+                    label: "the one picked last".into(),
+                    detail: String::new(),
+                    value: String::new(),
+                    current: set.is_none(),
+                });
+                set.unwrap_or_default()
+            }
+            _ => self.current_model(),
+        };
         let mut add = |group: &str, value: String, detail: &str| {
             if rows.iter().any(|r: &Row| r.value == value) {
                 return;
@@ -541,7 +591,7 @@ impl App {
         rows
     }
 
-    pub(super) fn session_rows(&self) -> Vec<Row> {
+    pub(super) fn conversation_rows(&self) -> Vec<Row> {
         self.sessions
             .iter()
             .map(|s| {
@@ -568,72 +618,11 @@ impl App {
             .collect()
     }
 
-    /// Workspaces of this daemon and, under their own headers, of the
-    /// others this terminal knows. A row's value is the workspace id, or
-    /// `<connection>:<id>` on another daemon (`local` for this machine's).
-    pub fn workspace_rows(&self) -> Vec<Row> {
-        let row = |group: &str, w: &WorkspaceSummary, value: String, current: bool| {
-            let tabs = if w.tabs == 1 { "tab" } else { "tabs" };
-            let running = match w.running {
-                0 => String::new(),
-                n => format!(" · {n} running"),
-            };
-            let when = w
-                .updated
-                .with_timezone(&chrono::Local)
-                .format("%m-%d %H:%M");
-            Row {
-                group: group.to_owned(),
-                current,
-                label: w.name.clone(),
-                detail: format!("{} {tabs}{running} · {when}", w.tabs),
-                value,
-            }
-        };
-        let sorted = |list: &[WorkspaceSummary]| {
-            let mut list = list.to_vec();
-            list.sort_by(|a, b| b.updated.cmp(&a.updated));
-            list
-        };
-        let others = !self.other_workspaces.is_empty();
-        let here = match others {
-            true => format!("{} (here)", self.backend.endpoint().label()),
-            false => String::new(),
-        };
-        let mut rows: Vec<Row> = sorted(&self.workspaces)
-            .iter()
-            .map(|w| row(&here, w, w.id.clone(), self.is_ours(&w.id)))
-            .collect();
-        for (endpoint, result) in &self.other_workspaces {
-            let name = endpoint.name().unwrap_or(connections::LOCAL);
-            match result {
-                Ok(list) => {
-                    for w in sorted(list) {
-                        rows.push(row(
-                            &endpoint.label(),
-                            &w,
-                            format!("{name}:{}", w.id),
-                            false,
-                        ));
-                    }
-                }
-                Err(err) => rows.push(Row {
-                    group: format!("{} · {}", endpoint.label(), text::truncate(err, 40)),
-                    label: "connect anyway".into(),
-                    detail: String::new(),
-                    value: format!("{name}:"),
-                    current: false,
-                }),
-            }
-        }
-        rows
-    }
-
     pub fn agent_rows(&self) -> Vec<Row> {
         let shown = self.tab().shown().map(str::to_owned);
         let mut rows = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
-            let group = format!("{} {}", index + 1, self.tab_label(index));
+            let group = format!("{} › {}", folder_name(&tab.cwd), self.tab_label(index));
             for root in &tab.agents {
                 for (depth, view) in self.agents.tree(root) {
                     let snapshot = self.snapshots.get(&view.id);
@@ -665,13 +654,15 @@ impl App {
         rows
     }
 
-    fn open_models(&mut self) {
-        let mut picker = Picker::new(
-            PickKind::Model,
-            "Model",
-            "type to filter · enter switch · esc close",
-            self.model_rows(),
-        );
+    fn open_models(&mut self, kind: PickKind) {
+        let title = match kind {
+            PickKind::DefaultModel(scope) => {
+                format!("Model of new agents in this {}", scope.name())
+            }
+            _ => "Model".to_owned(),
+        };
+        let hint = "type to filter · enter choose · esc close";
+        let mut picker = Picker::new(kind, &title, hint, self.model_rows(kind));
         if !self.discovering && self.discovered.is_empty() {
             self.discovering = true;
             self.backend.discover_models();
@@ -859,7 +850,12 @@ impl App {
             }
             Action::PasteImage => self.paste_image(),
             Action::CopySelection => self.copy_selection(),
-            Action::PickModel => self.open_models(),
+            Action::PickModel => self.open_models(PickKind::Model),
+            Action::PickDefaultModel(scope) => self.open_models(PickKind::DefaultModel(scope)),
+            Action::SetDefaultModel(scope, model) => self.set_scope_model(scope, model),
+            Action::Branches(branch) => self.open_branches(branch),
+            Action::TakeBranch(branch, point) => self.take_branch(branch, &point),
+            Action::KeepStopped(keep) => self.keep_stopped(None, keep),
             Action::CycleMode => {
                 let next = match self.tab().mode {
                     Mode::Ask => Mode::Edits,
@@ -880,15 +876,15 @@ impl App {
                 let items = self.tab_menu_items();
                 self.overlay = Some(Overlay::Menu(Menu::new(Place::Tabs, items, true)));
             }
-            Action::Sessions => {
+            Action::Conversations => {
                 self.backend.sessions();
                 let picker = Picker::new(
-                    PickKind::Session,
-                    "Open session",
+                    PickKind::Conversation,
+                    "Open conversation",
                     "type to filter · enter open in its folder's tab · esc close",
-                    self.session_rows(),
+                    self.conversation_rows(),
                 );
-                self.overlay = Some(Overlay::Sessions(picker));
+                self.overlay = Some(Overlay::Conversations(picker));
             }
             Action::Stop => {
                 if let Some(agent) = self.tab().root().map(str::to_owned).filter(|_| self.busy()) {
@@ -927,21 +923,12 @@ impl App {
             Action::ForceCloseTab(tab) => {
                 self.backend.command(Command::TabClose { tab, force: true });
             }
-            Action::NextTab => self.switch_tab((self.active + 1) % self.tabs.len()),
-            Action::PrevTab => {
-                self.switch_tab((self.active + self.tabs.len() - 1) % self.tabs.len());
-            }
+            Action::NextTab => self.step_tab(1),
+            Action::PrevTab => self.step_tab(-1),
             Action::GoTab(index) => self.switch_tab(index),
             Action::MoveTab(step) => {
-                let index = self.active as isize + step;
-                if let (Some(tab), true) = (
-                    self.tab().id.clone(),
-                    (0..self.tabs.len() as isize).contains(&index),
-                ) {
-                    self.backend.command(Command::TabMove {
-                        tab,
-                        index: index as usize,
-                    });
+                if let (Some(tab), Some(index)) = (self.tab().id.clone(), self.neighbour(step)) {
+                    self.backend.command(Command::TabMove { tab, index });
                 }
             }
             Action::RenameTab => {
@@ -989,45 +976,32 @@ impl App {
                     self.backend.command(Command::AgentClose { tab: id, agent });
                 }
             }
-            Action::NewWorkspace => {
+            Action::NewSession => {
                 self.overlay = Some(Overlay::Rename(Rename {
-                    ask: Ask::NewWorkspace,
+                    ask: Ask::NewSession,
                     text: String::new(),
                 }));
             }
-            Action::Workspaces => {
+            Action::Places => {
                 let picker = Picker::new(
-                    PickKind::Workspace,
-                    "Workspaces",
-                    "type to filter · enter switch · esc close",
-                    self.workspace_rows(),
+                    PickKind::Place,
+                    "Sessions and workspaces",
+                    "type to filter · enter go there · esc close",
+                    self.place_rows(),
                 );
-                self.overlay = Some(Overlay::Workspaces(picker));
+                self.overlay = Some(Overlay::Places(picker));
                 self.backend
                     .request(Command::WorkspaceList, Reply::Workspaces);
                 self.backend.other_workspaces();
             }
-            Action::OpenWorkspace(value) => match value.split_once(':') {
-                Some((name, id)) => {
-                    let name = (name != connections::LOCAL).then(|| name.to_owned());
-                    let workspace = (!id.is_empty()).then(|| id.to_owned());
-                    self.connect(name, workspace);
-                }
-                None if !self.is_ours(&value) => {
-                    self.backend.request(
-                        Command::WorkspaceOpen { workspace: value },
-                        Reply::WorkspaceOpened { fresh: false },
-                    );
-                }
-                None => {}
-            },
-            Action::RenameWorkspace => {
+            Action::OpenPlace(value) => self.open_place(&value),
+            Action::RenameSession => {
                 self.overlay = Some(Overlay::Rename(Rename {
-                    ask: Ask::WorkspaceName,
+                    ask: Ask::SessionName,
                     text: self.workspace_name.clone(),
                 }));
             }
-            Action::DeleteWorkspace => {
+            Action::DeleteSession => {
                 if let Some(id) = self.workspace_id.clone() {
                     let working = self.tabs.iter().any(|t| self.tab_working(t));
                     let message = match working {
@@ -1041,14 +1015,14 @@ impl App {
                         ),
                     };
                     self.overlay = Some(Overlay::Confirm(Confirm {
-                        title: "Delete workspace".into(),
+                        title: "Delete session".into(),
                         message,
                         label: " Delete  y ",
-                        yes: Action::ForceDeleteWorkspace(id),
+                        yes: Action::ForceDeleteSession(id),
                     }));
                 }
             }
-            Action::ForceDeleteWorkspace(id) => {
+            Action::ForceDeleteSession(id) => {
                 self.backend.command(Command::WorkspaceDelete {
                     workspace: id,
                     force: true,
@@ -1184,7 +1158,11 @@ impl App {
                 self.copy(&code);
             }
             Action::ToggleEntry(index) => {
-                if let Some(id) = self.tab().shown().map(str::to_owned) {
+                let items = self.shown().map(|v| v.transcript.items());
+                let entry = items.and_then(|i| i.get(index)).map(|i| &i.entry);
+                if let Some(&Entry::Stopped { entry, keep }) = entry {
+                    self.keep_stopped(entry, !keep);
+                } else if let Some(id) = self.tab().shown().map(str::to_owned) {
                     if let Some(view) = self.agents.get_mut(&id) {
                         view.transcript.toggle(index);
                     }
@@ -1198,7 +1176,7 @@ impl App {
                 if name.as_deref() == self.connection_name() {
                     self.flash(format!("already on {}", self.backend.endpoint().label()));
                 } else {
-                    self.connect(name, None);
+                    self.connect(name, None, None);
                 }
             }
             Action::RemoteDialog => {
@@ -1269,9 +1247,14 @@ impl App {
         }
     }
 
-    /// Switches this terminal to another daemon, opening `workspace` there
-    /// (else the one it used last).
-    fn connect(&mut self, name: Option<String>, workspace: Option<String>) {
+    /// Switches this terminal to another daemon, opening `workspace` and
+    /// `tab` there (else the ones it used last).
+    pub(super) fn connect(
+        &mut self,
+        name: Option<String>,
+        workspace: Option<String>,
+        tab: Option<String>,
+    ) {
         let endpoint = match connections::resolve(name.as_deref()) {
             Ok(endpoint) => endpoint,
             Err(err) => return self.flash(format!("{err:#}")),
@@ -1284,7 +1267,7 @@ impl App {
             Endpoint::Saved(_) => PathBuf::from("~"),
         };
         self.flash(format!("connecting to {}…", endpoint.label()));
-        self.backend.switch(endpoint, workspace, cwd);
+        self.backend.switch(endpoint, workspace, tab, cwd);
     }
 
     /// Closes a tab, asking first when its agents work.
@@ -1318,7 +1301,7 @@ impl App {
     }
 
     fn named(&mut self, ask: Ask, name: String) {
-        if name.is_empty() && ask != Ask::NewWorkspace {
+        if name.is_empty() && ask != Ask::NewSession {
             return;
         }
         match ask {
@@ -1327,24 +1310,26 @@ impl App {
                     self.backend.command(Command::TabRename { tab, name });
                 }
             }
-            Ask::WorkspaceName => {
+            Ask::SessionName => {
                 if let Some(workspace) = self.workspace_id.clone() {
                     self.backend
                         .command(Command::WorkspaceRename { workspace, name });
                 }
             }
-            Ask::NewWorkspace => {
+            Ask::NewSession => {
                 let name = (!name.is_empty()).then_some(name);
                 self.backend.request(
                     Command::WorkspaceCreate { name },
-                    Reply::WorkspaceOpened { fresh: true },
+                    Reply::WorkspaceOpened {
+                        fresh: true,
+                        tab: None,
+                    },
                 );
             }
         }
     }
 
-    /// Works in `dir`: a tab for it in this workspace, the existing one if
-    /// there is one.
+    /// Goes to the workspace on `dir`, opening a tab there if it has none.
     pub fn open_folder(&mut self, dir: &Path) {
         // A daemon elsewhere checks its own folders.
         if self.connection_name().is_none() && !dir.is_dir() {

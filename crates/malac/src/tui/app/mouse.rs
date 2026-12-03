@@ -63,9 +63,10 @@ impl App {
         match &mut self.overlay {
             Some(
                 Overlay::Models(p)
-                | Overlay::Sessions(p)
+                | Overlay::Conversations(p)
                 | Overlay::Agents(p)
-                | Overlay::Workspaces(p),
+                | Overlay::Places(p)
+                | Overlay::Branches(p),
             ) => p.scroll_by(dy),
             Some(Overlay::AgentMap(map)) => map.scroll_by(dx, dy),
             Some(Overlay::Folder(browser)) => browser.scroll_by(dy),
@@ -148,9 +149,10 @@ impl App {
                 (Overlay::Menu(menu), Some(Target::MenuItem(index))) => menu.activate(*index),
                 (
                     Overlay::Models(p)
-                    | Overlay::Sessions(p)
+                    | Overlay::Conversations(p)
                     | Overlay::Agents(p)
-                    | Overlay::Workspaces(p),
+                    | Overlay::Places(p)
+                    | Overlay::Branches(p),
                     Some(Target::Pick(index)),
                 ) => p.click(*index),
                 (Overlay::AgentMap(map), Some(Target::Pick(index))) => map.click(*index, count),
@@ -327,7 +329,9 @@ impl App {
                 }
                 match &self.shown()?.transcript.items().get(index)?.entry {
                     Entry::Agent(card) => Some(Action::OpenAgent(card.id.clone())),
-                    Entry::Tool(_) | Entry::Thinking { .. } => Some(Action::ToggleEntry(index)),
+                    Entry::Tool(_) | Entry::Thinking { .. } | Entry::Stopped { .. } => {
+                        Some(Action::ToggleEntry(index))
+                    }
                     _ => None,
                 }
             }

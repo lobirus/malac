@@ -202,7 +202,7 @@ async fn two_clients_share_tabs_agents_and_approvals() {
     let system = script.systems.lock().unwrap()[0].clone();
     assert!(system.contains("# Available models"));
     assert!(system.contains("- mock/fast: fast and cheap"));
-    assert!(system.contains("- mock/test (yours)"));
+    assert!(system.contains("- mock/test"));
 
     // Tab changes made by one client reach the other.
     b.request(Command::TabRename {

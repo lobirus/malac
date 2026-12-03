@@ -109,12 +109,13 @@ fn tab_window(widths: &[u16], active: usize, room: u16) -> (usize, usize) {
     }
 }
 
-/// Menu titles, then the tabs, then `right` at the far edge when there is room.
+/// Menu titles, then the tabs, then the first of `right` there is room for at
+/// the far edge.
 pub fn header(
     highlighted: Option<usize>,
     tabs: &[TabInfo],
     active: usize,
-    right: &str,
+    right: &[String],
     width: u16,
 ) -> (Line<'static>, Vec<Spot>) {
     let t = theme();
@@ -143,9 +144,9 @@ pub fn header(
             text::width(&tab_text(i, tab).0) as u16 + extra
         })
         .collect();
-    let right_width = text::width(right) as u16 + 1;
     let room = width.saturating_sub(b.x);
-    let fits_right = widths.iter().sum::<u16>() + right_width <= room;
+    let free = room.saturating_sub(widths.iter().sum());
+    let right = right.iter().find(|r| (text::width(r) as u16) < free);
     let (start, end) = tab_window(&widths, active, room);
     if start > 0 {
         b.push("‹", bar.fg(t.dim));
@@ -181,11 +182,11 @@ pub fn header(
     if end < tabs.len() {
         b.push("›", bar.fg(t.dim));
     }
-    if fits_right && !right.is_empty() {
-        b.pad_to(width.saturating_sub(right_width), bar);
+    if let Some(right) = right {
+        b.pad_to(width.saturating_sub(text::width(right) as u16 + 1), bar);
         let start = b.x;
         b.push(format!("{right} "), bar.fg(t.dim));
-        b.spot(start, Target::Do(Action::Workspaces));
+        b.spot(start, Target::Do(Action::Places));
     }
     b.pad_to(width, bar);
     b.line(bar)
@@ -435,7 +436,7 @@ pub const KEYS: [(&str, Action); 10] = [
     ("Model", Action::PickModel),
     ("Mode", Action::CycleMode),
     ("Tabs", Action::TabMenu),
-    ("Resume", Action::Sessions),
+    ("Resume", Action::Conversations),
     ("Stop", Action::Stop),
     ("Menu", Action::Menu),
     ("Quit", Action::Quit),
@@ -487,14 +488,14 @@ mod tests {
 
     #[test]
     fn header_lists_menus_then_tabs() {
-        let (line, spots) = header(None, &tabs(2), 1, "default", 100);
+        let (line, spots) = header(None, &tabs(2), 1, &["default".to_owned()], 100);
         let text = line.to_string();
         assert!(text.starts_with(
             " Session  Model  Mode  Agents  View  Connection  Help  │ 1 session 0 ✓  2 session 1 × "
         ));
-        assert!(text.ends_with("default "), "the workspace's name");
+        assert!(text.ends_with("default "), "where the tabs are");
         let x = text.find("default").unwrap() as u16;
-        assert_eq!(spot_at(&spots, x), Some(&Target::Do(Action::Workspaces)));
+        assert_eq!(spot_at(&spots, x), Some(&Target::Do(Action::Places)));
         assert_eq!(text::width(&text), 100);
         let x = text.find("2 session").unwrap() as u16;
         assert_eq!(spot_at(&spots, x), Some(&Target::Tab(1)));
@@ -505,7 +506,7 @@ mod tests {
 
     #[test]
     fn many_tabs_scroll_around_the_active_one() {
-        let (line, _) = header(None, &tabs(9), 6, "", 80);
+        let (line, _) = header(None, &tabs(9), 6, &[], 80);
         let text = line.to_string();
         assert!(text.contains("‹"), "{text}");
         assert!(text.contains(" 7 session 6 × "), "{text}");

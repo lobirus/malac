@@ -14,10 +14,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::Value;
 
-use super::app::{Action, HitMap, Outcome, TUI_COMMANDS, Target};
+use super::app::{Action, Branch, HitMap, Outcome, TUI_COMMANDS, Target};
 use super::text::{self, sanitize};
 use super::theme::theme;
-use crate::repl::{COMMANDS, TAGLINE};
+use crate::repl::{COMMANDS, Scope, TAGLINE};
 
 /// A centered box of at most `w` x `h`, drawn with a title; returns the inside.
 pub(super) fn frame_box(
@@ -69,9 +69,13 @@ pub(super) fn put(frame: &mut Frame, area: Rect, row: u16, line: Line<'static>) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickKind {
     Model,
-    Session,
+    /// A default model, for new agents in a workspace or session.
+    DefaultModel(Scope),
+    Conversation,
     Agent,
-    Workspace,
+    Place,
+    /// A point of a conversation.
+    Point(Branch),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,8 +156,8 @@ impl Picker {
             .iter()
             .enumerate()
             .filter(|(_, row)| {
-                // Session details hold the directory, which is worth searching.
-                let detail = if self.kind == PickKind::Session {
+                // These details hold a folder, which is worth searching.
+                let detail = if matches!(self.kind, PickKind::Conversation | PickKind::Place) {
                     row.detail.as_str()
                 } else {
                     ""
@@ -210,7 +214,7 @@ impl Picker {
         }
     }
 
-    fn outcome(&self, action: fn(String) -> Action) -> Outcome {
+    fn outcome(&self, action: impl Fn(String) -> Action) -> Outcome {
         match self.chosen() {
             Some(row) => Outcome::Run(action(row.value.clone())),
             None => Outcome::Stay,
@@ -218,11 +222,15 @@ impl Picker {
     }
 
     fn choose(&self) -> Outcome {
-        self.outcome(match self.kind {
-            PickKind::Model => Action::SetModel,
-            PickKind::Session => Action::Resume,
-            PickKind::Agent => Action::OpenAgent,
-            PickKind::Workspace => Action::OpenWorkspace,
+        self.outcome(|value| match self.kind {
+            PickKind::Model => Action::SetModel(value),
+            PickKind::DefaultModel(scope) => {
+                Action::SetDefaultModel(scope, (!value.is_empty()).then_some(value))
+            }
+            PickKind::Conversation => Action::Resume(value),
+            PickKind::Agent => Action::OpenAgent(value),
+            PickKind::Place => Action::OpenPlace(value),
+            PickKind::Point(branch) => Action::TakeBranch(branch, value),
         })
     }
 
@@ -496,13 +504,13 @@ impl Help {
             ]));
         }
         lines.push(Line::default());
-        lines.push(section("Workspaces"));
+        lines.push(section("Sessions, workspaces and tabs"));
         for line in [
-            "Tabs are projects: each works in its own folder, and holds one or more agents.",
-            "A workspace is a set of tabs. Agents run in the malac daemon, so closing the",
-            "terminal leaves them working; `malac` reopens the last workspace where you left",
-            "off, `malac -n` starts a new one, `malac -w <name>` opens one, `malac <prompt>`",
-            "adds a tab. Several terminals and the web UI can work on one workspace at once.",
+            "A session holds workspaces, one for each folder you work in, and a workspace holds",
+            "tabs. Agents run in the malac daemon, so closing the terminal leaves them working;",
+            "`malac` reopens the tab you used last, and `malac -n` a new one beside it.",
+            "`malac -s <session> -w <workspace> -t <tab>` goes straight to one (any of them will",
+            "do) and `malac -N` starts a session. Several terminals can work on the same one.",
         ] {
             lines.push(Line::styled(format!("  {line}"), t.dim()));
         }
@@ -549,8 +557,8 @@ impl Help {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     TabName,
-    WorkspaceName,
-    NewWorkspace,
+    SessionName,
+    NewSession,
 }
 
 /// A one-line prompt for a name.
@@ -584,8 +592,8 @@ impl Rename {
         let t = theme();
         let (title, hint) = match self.ask {
             Ask::TabName => ("Rename tab", "enter save · esc cancel"),
-            Ask::WorkspaceName => ("Rename workspace", "enter save · esc cancel"),
-            Ask::NewWorkspace => ("New workspace", "enter create · esc cancel"),
+            Ask::SessionName => ("Rename session", "enter save · esc cancel"),
+            Ask::NewSession => ("New session", "enter create · esc cancel"),
         };
         let inner = frame_box(frame, 48, 3, title, hint, hits);
         put(

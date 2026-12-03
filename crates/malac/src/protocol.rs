@@ -10,6 +10,7 @@ use malac_core::config::{KeepAwake, Tunnel};
 use malac_core::event::{AgentId, Level};
 use malac_core::jobs::{JobInfo, JobOutput};
 use malac_core::permission::{Decision, Mode, PermissionRequest};
+use malac_core::tree::EntryId;
 use malac_core::{AgentSnapshot, Envelope, update};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,6 +94,35 @@ pub enum Command {
     },
     Compact {
         agent: AgentId,
+    },
+    /// Continues the conversation after `entry` (`null`: from its start), on
+    /// a new branch. `GET /api/sessions/{id}/tree` lists the entries.
+    Rewind {
+        agent: AgentId,
+        entry: Option<EntryId>,
+    },
+    /// Copies the conversation up to `entry` (default: all of it) into a new
+    /// one, in a new tab beside its own.
+    Fork {
+        agent: AgentId,
+        #[serde(default)]
+        entry: Option<EntryId>,
+    },
+    /// Whether a response the user stopped stays in the model's context
+    /// (`entry` is its place in the transcript; default: the latest).
+    KeepStopped {
+        agent: AgentId,
+        #[serde(default)]
+        entry: Option<EntryId>,
+        keep: bool,
+    },
+    /// The model new agents get in a workspace's folder, or in the whole
+    /// workspace without one. `null` goes back to the model last picked.
+    DefaultModel {
+        workspace: WorkspaceId,
+        #[serde(default)]
+        folder: Option<PathBuf>,
+        model: Option<String>,
     },
 
     /// Picks a workspace and tab the way the `malac` command line does.
@@ -252,7 +282,16 @@ pub struct TabOptions {
 pub struct Launch {
     #[serde(default)]
     pub workspace: WorkspaceChoice,
-    /// The directory a new tab opens in.
+    /// One of its folders, by name or path (`-w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// A tab by name, id or number (`-t`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    /// Open a new tab, in the folder last used unless `folder` names one (`-n`).
+    #[serde(default)]
+    pub new_tab: bool,
+    /// The directory the command ran in.
     pub cwd: PathBuf,
     /// Names the new tab, or a new workspace when `workspace` is `new`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,9 +317,9 @@ pub enum WorkspaceChoice {
     /// The last used workspace, created as "default" the first time.
     #[default]
     Last,
-    /// A fresh workspace (`-n`).
+    /// A fresh workspace (`-N`).
     New,
-    /// A workspace by id, id prefix or name (`-w`).
+    /// A workspace by id, id prefix or name (`-s`).
     Open(String),
 }
 
@@ -569,8 +608,27 @@ pub struct WorkspaceSummary {
     pub active_tab: Option<TabId>,
     /// Agents of this workspace that are working right now.
     pub running: usize,
+    /// The folders its tabs are open on.
+    #[serde(default)]
+    pub folders: Vec<FolderView>,
+    /// The model of its new agents, when the user set one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
+}
+
+/// A folder a workspace's tabs are open on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderView {
+    pub path: PathBuf,
+    pub name: String,
+    pub tabs: usize,
+    /// The tab last used there.
+    pub active_tab: Option<TabId>,
+    /// The model of its new agents, when the user set one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

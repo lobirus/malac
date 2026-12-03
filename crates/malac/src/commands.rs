@@ -12,32 +12,34 @@ use malac_core::{Block, Runtime, session};
 use crate::client;
 use crate::daemon::ServeArgs;
 use crate::daemon::store::Store;
-use crate::protocol::{Command, Request, WorkspaceSummary};
+use crate::protocol::{Command, Request};
 use crate::repl::working_dir;
 
 #[derive(Subcommand)]
-pub enum SessionsAction {
-    /// List recent sessions (default).
+pub enum ConversationsAction {
+    /// List recent conversations (default).
     List {
-        /// Include subagent sessions.
+        /// Include subagents' conversations.
         #[arg(long)]
         all: bool,
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: usize,
     },
-    /// Print a session's transcript and its subagents.
+    /// Print a conversation and its subagents'.
     Show { id: String },
-    /// Delete a session file.
+    /// Delete a conversation's file.
     Delete { id: String },
 }
 
 #[derive(Subcommand)]
-pub enum WorkspacesAction {
-    /// List workspaces, the last used one marked with * (default).
+pub enum SessionsAction {
+    /// List sessions, their workspaces and tabs, the ones last used marked
+    /// with * (default).
     List,
-    /// Rename a workspace, given by name or id.
+    /// Rename a session, given by name or id.
+    #[command(name = "rename")]
     Rename { workspace: String, name: String },
-    /// Delete a workspace. Its sessions stay on disk.
+    /// Delete a session. Its conversations stay on disk.
     Delete {
         workspace: String,
         /// Even while its agents are working.
@@ -106,13 +108,11 @@ pub enum MemoryAction {
 
 /// Changes go through the daemon, started if needed, so its clients see
 /// them; listing reads the files when no daemon runs.
-pub async fn workspaces(action: Option<WorkspacesAction>) -> Result<()> {
-    let command = match action.unwrap_or(WorkspacesAction::List) {
-        WorkspacesAction::List => return list_workspaces().await,
-        WorkspacesAction::Rename { workspace, name } => {
-            Command::WorkspaceRename { workspace, name }
-        }
-        WorkspacesAction::Delete { workspace, force } => {
+pub async fn sessions(action: Option<SessionsAction>) -> Result<()> {
+    let command = match action.unwrap_or(SessionsAction::List) {
+        SessionsAction::List => return list_sessions().await,
+        SessionsAction::Rename { workspace, name } => Command::WorkspaceRename { workspace, name },
+        SessionsAction::Delete { workspace, force } => {
             Command::WorkspaceDelete { workspace, force }
         }
     };
@@ -122,72 +122,59 @@ pub async fn workspaces(action: Option<WorkspacesAction>) -> Result<()> {
         client_ref: None,
     };
     let _: serde_json::Value = client::post(&file, "/api/command", &request).await?;
-    list_workspaces().await
+    list_sessions().await
 }
 
-async fn list_workspaces() -> Result<()> {
-    let (workspaces, last) = match client::running().await {
-        Some(file) => {
-            #[derive(serde::Deserialize)]
-            struct Listing {
-                workspaces: Vec<WorkspaceSummary>,
-            }
-            let listing: Listing = client::get(&file, "/api/workspaces").await?;
-            (listing.workspaces, Store::new(config::home_dir()).last())
-        }
-        None => {
-            let store = Store::new(config::home_dir());
-            let workspaces = store
-                .load_all()
-                .into_iter()
-                .map(|w| WorkspaceSummary {
-                    tabs: w.tabs.len(),
-                    active_tab: w.active_tab,
-                    running: 0,
-                    id: w.id,
-                    name: w.name,
-                    created: w.created,
-                    updated: w.updated,
-                })
-                .collect();
-            (workspaces, store.last())
-        }
-    };
-    if workspaces.is_empty() {
-        println!("no workspaces yet; `malac` creates one");
+pub async fn list_sessions() -> Result<()> {
+    let store = Store::new(config::home_dir());
+    let sessions = store.load_all();
+    if sessions.is_empty() {
+        println!("no sessions yet; `malac` creates one");
     }
-    for w in workspaces {
-        let marker = if last.as_deref() == Some(w.id.as_str()) {
-            "*"
-        } else {
-            " "
-        };
-        let running = if w.running > 0 {
-            format!(" · {} running", w.running)
-        } else {
-            String::new()
-        };
+    let last = store.last();
+    let mark = |yes: bool| if yes { "*" } else { " " };
+    for session in &sessions {
         println!(
-            "{marker} {}  {}  {} tabs{running}  {}",
-            w.name.as_str().bold(),
-            w.id[..8.min(w.id.len())].to_owned().dark_grey(),
-            w.tabs,
-            w.updated
+            "{} {}  {}  {}",
+            mark(last.as_ref() == Some(&session.id)),
+            session.name.as_str().bold(),
+            session.id[..8.min(session.id.len())].to_owned().dark_grey(),
+            session
+                .updated
                 .with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M")
                 .to_string()
                 .dark_grey()
         );
+        for folder in session.folder_views() {
+            let in_use = session
+                .tabs_in(&folder.path)
+                .any(|t| Some(&t.id) == session.active_tab.as_ref());
+            println!(
+                "  {} {}  {}",
+                mark(in_use),
+                folder.name,
+                folder.path.display().to_string().dark_grey()
+            );
+            for (index, tab) in session.tabs_in(&folder.path).enumerate() {
+                println!(
+                    "    {} {} {}",
+                    mark(folder.active_tab.as_ref() == Some(&tab.id)),
+                    (index + 1).to_string().dark_grey(),
+                    tab.name
+                );
+            }
+        }
     }
     Ok(())
 }
 
-pub fn sessions(action: Option<SessionsAction>) -> Result<()> {
-    match action.unwrap_or(SessionsAction::List {
+pub fn conversations(action: Option<ConversationsAction>) -> Result<()> {
+    match action.unwrap_or(ConversationsAction::List {
         all: false,
         limit: 20,
     }) {
-        SessionsAction::List { all, limit } => {
+        ConversationsAction::List { all, limit } => {
             for s in session::list(all, limit)? {
                 let parent = if s.meta.parent.is_some() {
                     format!(" [{}]", s.meta.label)
@@ -206,8 +193,8 @@ pub fn sessions(action: Option<SessionsAction>) -> Result<()> {
                 );
             }
         }
-        SessionsAction::Show { id } => show_session(&id, 0)?,
-        SessionsAction::Delete { id } => {
+        ConversationsAction::Show { id } => show_session(&id, 0)?,
+        ConversationsAction::Delete { id } => {
             let path = session::sessions_dir().join(format!("{id}.jsonl"));
             std::fs::remove_file(&path).with_context(|| format!("no session {id}"))?;
             println!("deleted {id}");
@@ -229,7 +216,8 @@ fn show_session(id: &str, depth: usize) -> Result<()> {
             .with_timezone(&chrono::Local)
             .format("%Y-%m-%d %H:%M")
     );
-    for message in &transcript.history {
+    for (_, message) in &transcript.history {
+        let message = malac_core::attach::displayed(message);
         for block in &message.content {
             match (message.role, block) {
                 (Role::User, Block::Text { text }) => {

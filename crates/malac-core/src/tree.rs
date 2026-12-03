@@ -122,6 +122,10 @@ impl Tree {
         path
     }
 
+    pub fn head(&self) -> Option<EntryId> {
+        self.head
+    }
+
     pub fn current(&self) -> Vec<(EntryId, &Node)> {
         self.path(self.head)
     }

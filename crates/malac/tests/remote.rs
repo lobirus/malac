@@ -385,7 +385,7 @@ async fn a_saved_connection_drives_another_daemon() {
     let agent = launched.agent.unwrap();
     let text = wait_for(&mut events, |m| match m {
         ServerMessage::Event { envelope, .. } if envelope.agent == agent => match &envelope.event {
-            Event::AssistantMessage { message } => Some(message.text()),
+            Event::AssistantMessage { message, .. } => Some(message.text()),
             _ => None,
         },
         _ => None,

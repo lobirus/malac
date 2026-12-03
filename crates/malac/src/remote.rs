@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use malac_core::config;
 use malac_core::event::{AgentId, Envelope, Event};
 use malac_core::permission::{Approver, Mode, PermissionRequest};
+use malac_core::tree::Point;
 use malac_core::update;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -24,7 +25,10 @@ use crate::approve::{TerminalApprover, TerminalLock};
 use crate::client::{Client, Events};
 use crate::protocol::{Command, ServerMessage, Snapshot, TabId, TabView};
 use crate::render::Renderer;
-use crate::repl::{PIG, Slash, TAGLINE, print_help, update_notice};
+use crate::repl::{
+    PIG, Scope, Slash, TAGLINE, fork_at, kept_text, point_at, print_help, print_points,
+    print_rewound, update_notice,
+};
 
 struct Remote {
     client: Arc<Client>,
@@ -385,6 +389,53 @@ impl Remote {
             .context("this tab is gone")
     }
 
+    /// The places this conversation can go back to.
+    async fn points(&self) -> Result<Vec<Point>> {
+        let path = format!("/api/sessions/{}/tree", self.main());
+        let mut reply: Value = self.client.get(&path).await?;
+        Ok(serde_json::from_value(reply["points"].take())?)
+    }
+
+    async fn print_places(&self) -> Result<()> {
+        for session in self.snapshot().await?.workspaces {
+            println!("{}", session.name.as_str().bold());
+            for folder in &session.folders {
+                let tabs = if folder.tabs == 1 { "tab" } else { "tabs" };
+                let detail = format!("{} {tabs} · {}", folder.tabs, folder.path.display());
+                println!("  {}  {}", folder.name, detail.dark_grey());
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows or sets the model of new agents in this tab's workspace or session.
+    async fn default_model(&self, scope: Scope, spec: &str) -> Result<()> {
+        let snapshot = self.snapshot().await?;
+        let current = snapshot.workspace.context("this session is gone")?;
+        let folder = match scope {
+            Scope::Workspace => Some(self.tab_view().await?.cwd),
+            Scope::Session => None,
+        };
+        if spec.is_empty() {
+            let session = snapshot.workspaces.iter().find(|w| w.id == current.id);
+            let set = session.and_then(|s| match &folder {
+                Some(path) => s.folders.iter().find(|f| f.path == *path)?.model.clone(),
+                None => s.model.clone(),
+            });
+            println!("{}", set.as_deref().unwrap_or("the one picked last"));
+            return Ok(());
+        }
+        self.client
+            .request(Command::DefaultModel {
+                workspace: current.id,
+                folder,
+                model: (spec != "default").then(|| spec.to_owned()),
+            })
+            .await?;
+        println!("new agents in this {} use {spec}", scope.name());
+        Ok(())
+    }
+
     async fn command(&mut self, input: &str) -> Result<Flow> {
         match Slash::parse(input)? {
             Slash::Exit => return Ok(Flow::Exit),
@@ -467,7 +518,46 @@ impl Remote {
                 }
                 println!("{}", format!("resumed {id}").dark_grey());
             }
-            Slash::Sessions => print_sessions(&self.client, 20).await?,
+            Slash::Sessions => self.print_places().await?,
+            Slash::DefaultModel(scope, spec) => self.default_model(scope, spec).await?,
+            Slash::Tree | Slash::Rewind("") | Slash::Fork("") => {
+                print_points(&self.points().await?);
+            }
+            Slash::Rewind(arg) => {
+                let points = self.points().await?;
+                let point = point_at(&points, arg)?;
+                self.client
+                    .request(Command::Rewind {
+                        agent: self.main(),
+                        entry: point.after,
+                    })
+                    .await?;
+                print_rewound(point);
+            }
+            Slash::Fork(arg) => {
+                let points = self.points().await?;
+                let reply = self
+                    .client
+                    .request(Command::Fork {
+                        agent: self.main(),
+                        entry: Some(fork_at(&points, arg)?),
+                    })
+                    .await?;
+                if let ServerMessage::Ack { tab: Some(tab), .. } = reply {
+                    let hint = format!("copied into a new tab: malac -t {tab}");
+                    println!("{}", hint.dark_grey());
+                }
+            }
+            Slash::KeepStopped(keep) => {
+                self.client
+                    .request(Command::KeepStopped {
+                        agent: self.main(),
+                        entry: None,
+                        keep,
+                    })
+                    .await?;
+                println!("{}", kept_text(keep).dark_grey());
+            }
             Slash::Agents => {
                 let view = self.tab_view().await?;
                 let main = self.main();

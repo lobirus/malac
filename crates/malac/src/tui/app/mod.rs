@@ -54,13 +54,16 @@ use crate::repl::{COMMANDS, Slash};
 
 mod actions;
 mod backend;
+mod branches;
 mod input;
 mod mouse;
+mod places;
 mod shell;
 mod voice;
 
 pub use actions::Action;
 pub use backend::{Backend, Connection, Reply, Rest};
+pub use branches::Branch;
 pub use shell::ShellResult;
 
 /// Commands only the full-screen interface has, completed with the rest.
@@ -298,9 +301,10 @@ impl Tab {
 pub enum Overlay {
     Menu(Menu),
     Models(Picker),
-    Sessions(Picker),
+    Conversations(Picker),
     Agents(Picker),
-    Workspaces(Picker),
+    Places(Picker),
+    Branches(Picker),
     AgentMap(AgentMap),
     Folder(FolderBrowser),
     Jobs(JobsView),
@@ -529,8 +533,9 @@ pub struct App {
     pub agents_view: AgentsView,
     /// Folders whose "open the whole repository" notice was put away.
     pub hidden_suggestions: HashSet<PathBuf>,
-    /// The tab this terminal created and shows once the daemon announces it.
-    focus_tab: Option<TabId>,
+    /// The points the open tree, rewind or fork picker offers.
+    points: Vec<malac_core::tree::Point>,
+    arrival: Option<places::Arrival>,
     /// Where `malac` started, for a workspace's first tab.
     pub home_cwd: PathBuf,
     tools: Vec<Arc<dyn Tool>>,
@@ -627,7 +632,8 @@ impl App {
             jobs_polled: Instant::now(),
             agents_view: AgentsView::List,
             hidden_suggestions: HashSet::new(),
-            focus_tab: None,
+            points: Vec::new(),
+            arrival: None,
             home_cwd: cwd,
             tools: malac_core::tools::builtin(),
             started: Instant::now(),
@@ -1044,7 +1050,7 @@ impl App {
                 self.workspaces.retain(|w| w.id != workspace);
                 if self.is_ours(&workspace) {
                     self.workspace_id = None;
-                    self.notice(Level::Warning, "this workspace was deleted");
+                    self.notice(Level::Warning, "this session was deleted");
                     self.backend.request(
                         crate::protocol::Command::Snapshot { workspace: None },
                         Reply::Snapshot,
@@ -1201,6 +1207,14 @@ impl App {
                 }
                 self.approvals.retain(|a| a.request.id != *request_id);
             }
+            Event::HistoryChanged if self.backend.history(id) => {
+                self.agents.reload(id);
+                if let Some(index) = self.tab_of_agent(id) {
+                    self.tabs[index].scroll = None;
+                    self.tabs[index].selected = None;
+                }
+                self.selection = None;
+            }
             // The turn began, or ended before this terminal saw it begin.
             Event::UserMessage { .. } | Event::TurnFinished { .. } => {
                 if let Some(index) = self.tab_of_agent(id) {
@@ -1332,7 +1346,10 @@ impl App {
                 // Every workspace is gone: start a fresh one here.
                 self.backend.request(
                     crate::protocol::Command::WorkspaceCreate { name: None },
-                    Reply::WorkspaceOpened { fresh: true },
+                    Reply::WorkspaceOpened {
+                        fresh: true,
+                        tab: None,
+                    },
                 );
             }
         }
@@ -1401,6 +1418,7 @@ impl App {
             self.selection = None;
             self.recent = recent_sessions(&self.tab_cwd(), &self.tabs, &self.sessions);
         }
+        self.arrived();
     }
 
     fn tab_created(&mut self, index: usize, view: &TabView) {
@@ -1423,12 +1441,7 @@ impl App {
                 }
             }
         }
-        if self.focus_tab.as_deref() == Some(&view.id) {
-            self.focus_tab = None;
-            if let Some(i) = self.tab_index(&view.id) {
-                self.switch_tab(i);
-            }
-        }
+        self.arrived();
     }
 
     fn tab_closed(&mut self, id: &str) {
@@ -1438,10 +1451,15 @@ impl App {
         let was_active = index == self.active;
         let closed = self.tabs.remove(index);
         if self.tabs.is_empty() {
-            self.tabs.push(Tab::placeholder(closed.cwd));
+            self.tabs.push(Tab::placeholder(closed.cwd.clone()));
         }
         if was_active {
-            self.active = index.min(self.tabs.len() - 1);
+            // The next tab of its workspace, else the nearest.
+            let same = |i: &usize| self.tabs[*i].cwd == closed.cwd;
+            self.active = (index..self.tabs.len())
+                .chain((0..index).rev())
+                .find(same)
+                .unwrap_or(index.min(self.tabs.len() - 1));
             // What was being typed stays; the next tab's draft fills an empty editor.
             if self.editor.is_empty() && self.attachments.is_empty() {
                 self.restore_draft();
@@ -1526,8 +1544,8 @@ impl App {
             Update::OtherWorkspaces(endpoint, result) => {
                 self.other_workspaces.retain(|(e, _)| *e != endpoint);
                 self.other_workspaces.push((endpoint, result));
-                let rows = self.workspace_rows();
-                if let Some(Overlay::Workspaces(picker)) = &mut self.overlay {
+                let rows = self.place_rows();
+                if let Some(Overlay::Places(picker)) = &mut self.overlay {
                     picker.set_rows(rows);
                 }
             }
@@ -1597,9 +1615,10 @@ impl App {
         match &mut self.overlay {
             Some(
                 Overlay::Models(p)
-                | Overlay::Sessions(p)
+                | Overlay::Conversations(p)
                 | Overlay::Agents(p)
-                | Overlay::Workspaces(p),
+                | Overlay::Places(p)
+                | Overlay::Branches(p),
             ) => {
                 p.filter.push_str(line);
             }

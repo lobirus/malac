@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use malac_core::agent::AgentInfo;
+use malac_core::agent::{AgentInfo, HistoryEdit};
 use malac_core::attach;
 use malac_core::config::{self, Config, KeepAwake, Tunnel};
 use malac_core::event::{AgentId, Event, Level};
@@ -22,6 +22,7 @@ use malac_core::message::Usage;
 use malac_core::permission::{Approver, Decision, Mode, PermissionRequest};
 use malac_core::provider::Provider;
 use malac_core::tools::{MAX_OUTPUT_CHARS, Outcome, truncate_chars, truncate_middle};
+use malac_core::tree::EntryId;
 use malac_core::{
     AgentHandle, AgentSnapshot, AgentSpec, AgentStatus, Block, Envelope, Host, Runtime, session,
     update,
@@ -32,15 +33,15 @@ use tokio::task::JoinHandle;
 use super::access::Access;
 use super::awake::{self, Awake, Runner, SystemRunner, Work};
 use super::push::{self, Push};
-use super::store::{Store, Tab, Workspace};
+use super::store::{PickedModel, Store, Tab, Workspace, folder_name};
 use super::tunnel;
 use super::uploads;
 use super::voice::Voice;
 use crate::protocol::{
     AgentView, AttachmentInput, AwakeStatus, Command, ControlStatus, DaemonInfo, DaemonStatus,
-    ImageInput, JobView, Launch, PairLink, Pairing, PendingApproval, RemoteStatus, RemoteUrl,
-    ServerMessage, Snapshot, TabId, TabOptions, TabSpec, TabView, TunnelState, TunnelStatus,
-    UrlKind, WorkspaceChoice, WorkspaceId, WorkspaceSummary, WorkspaceView,
+    FolderView, ImageInput, JobView, Launch, PairLink, Pairing, PendingApproval, RemoteStatus,
+    RemoteUrl, ServerMessage, Snapshot, TabId, TabOptions, TabSpec, TabView, TunnelState,
+    TunnelStatus, UrlKind, WorkspaceChoice, WorkspaceId, WorkspaceSummary, WorkspaceView,
 };
 
 const DEFAULT_WORKSPACE: &str = "default";
@@ -124,6 +125,8 @@ pub struct Hub {
 struct State {
     workspaces: Vec<Workspace>,
     last: Option<WorkspaceId>,
+    /// The model the user last picked, for agents nothing else names one for.
+    picked: Option<PickedModel>,
 }
 
 impl Hub {
@@ -210,6 +213,10 @@ impl Hub {
             ..Default::default()
         };
         let awake = Awake::new(options.keep_awake, runner, awake::GRACE);
+        let picked = store
+            .as_ref()
+            .and_then(Store::picked_model)
+            .filter(|p| p.configured == base.model);
         Arc::new(Self {
             host,
             store,
@@ -217,7 +224,11 @@ impl Hub {
             base: RwLock::new(base),
             approvals: Arc::default(),
             started: Utc::now(),
-            state: Mutex::new(State { workspaces, last }),
+            state: Mutex::new(State {
+                workspaces,
+                last,
+                picked,
+            }),
             runtimes: Mutex::default(),
             forwarders: Mutex::default(),
             providers: Mutex::default(),
@@ -268,8 +279,72 @@ impl Hub {
 
     /// Rereads the user's configuration without reloading tabs.
     pub fn refresh_base(&self) -> Result<()> {
-        *self.base.write().unwrap() = base_config()?;
+        let config = base_config()?;
+        let mut state = self.state.lock().unwrap();
+        if state
+            .picked
+            .as_ref()
+            .is_some_and(|p| p.configured != config.model)
+        {
+            state.picked = None;
+        }
+        drop(state);
+        *self.base.write().unwrap() = config;
         Ok(())
+    }
+
+    /// The model of a new agent when neither its folder nor its workspace
+    /// has one: the user's last pick, else the configured one.
+    pub fn default_model(&self) -> Option<String> {
+        let picked = self.state.lock().unwrap().picked.clone();
+        picked
+            .map(|p| p.model)
+            .or_else(|| self.base.read().unwrap().model.clone())
+    }
+
+    fn model_picked(&self, model: &str) {
+        let picked = PickedModel {
+            model: model.to_owned(),
+            configured: self.base.read().unwrap().model.clone(),
+        };
+        if self.state.lock().unwrap().picked.replace(picked.clone()) == Some(picked.clone()) {
+            return;
+        }
+        if let Some(store) = &self.store {
+            if let Err(err) = store.set_picked_model(Some(picked)) {
+                tracing::warn!("cannot save the picked model: {err:#}");
+            }
+        }
+        self.publish(&ServerMessage::Models {
+            models: configured_models(&self.base_config()),
+            default_model: self.default_model(),
+        });
+    }
+
+    /// The model for a new agent in a tab; `None` leaves it to the tab's
+    /// configuration, which has what the tab, a profile or the project asks for.
+    fn new_agent_model(&self, tab: &str, runtime: &Runtime) -> Option<String> {
+        let (workspace, tab) = self.find_tab(tab)?;
+        if tab.options.model.is_some() {
+            return None;
+        }
+        let workspace = self.workspace(&workspace)?;
+        let folder = workspace.folders.get(&tab.cwd);
+        let set = folder.and_then(|f| f.model.clone()).or(workspace.model);
+        let model = match set {
+            Some(model) => model,
+            None if runtime.config.model == self.base.read().unwrap().model => {
+                self.state.lock().unwrap().picked.clone()?.model
+            }
+            None => return None,
+        };
+        // A provider removed since must not keep agents from starting.
+        let provider = model.split_once('/')?.0;
+        runtime
+            .provider_names()
+            .iter()
+            .any(|name| name == provider)
+            .then_some(model)
     }
 
     pub fn is_attached(&self) -> bool {
@@ -754,10 +829,7 @@ impl Hub {
             .conn_workspace(conn)
             .and_then(|id| self.workspace(&id))
             .map(|w| self.workspace_view(&w));
-        let (models, default_model) = {
-            let base = self.base.read().unwrap();
-            (configured_models(&base), base.model.clone())
-        };
+        let models = configured_models(&self.base.read().unwrap());
         Snapshot {
             client_ref: None,
             daemon: self.status(conn.version.as_deref()),
@@ -768,7 +840,7 @@ impl Hub {
             update: update::status(),
             control: self.control.lock().unwrap().clone(),
             models,
-            default_model,
+            default_model: self.default_model(),
             remote: self.remote_status(),
             awake: self.awake_status(),
             voice: self.voice.status(),
@@ -861,6 +933,8 @@ impl Hub {
             tabs: workspace.tabs.len(),
             active_tab: workspace.active_tab.clone(),
             running,
+            folders: workspace.folder_views(),
+            model: workspace.model.clone(),
             created: workspace.created,
             updated: workspace.updated,
         }
@@ -1210,7 +1284,7 @@ impl Hub {
         }
         self.publish(&ServerMessage::Models {
             models: configured_models(&base),
-            default_model: base.model.clone(),
+            default_model: self.default_model(),
         });
         self.refresh_voice().await;
     }
@@ -1538,12 +1612,46 @@ impl Hub {
             Command::Model { agent, model } => {
                 let (_, handle) = self.open_agent(conn, &agent, None).await?;
                 handle.set_model(&model);
+                self.model_picked(&model);
                 return Ok(None);
             }
             Command::Compact { agent } => {
                 let (_, handle) = self.open_agent(conn, &agent, None).await?;
                 handle.compact();
                 return Ok(None);
+            }
+            Command::Rewind { agent, entry } => {
+                let (tab, handle) = self.open_agent(conn, &agent, None).await?;
+                handle.edit_history(HistoryEdit::Rewind(entry)).await?;
+                self.ack(Some(agent), Some(tab))
+            }
+            Command::KeepStopped { agent, entry, keep } => {
+                let (tab, handle) = self.open_agent(conn, &agent, None).await?;
+                let edit = HistoryEdit::KeepStopped { entry, keep };
+                handle.edit_history(edit).await?;
+                self.ack(Some(agent), Some(tab))
+            }
+            Command::Fork { agent, entry } => {
+                let (agent, tab) = self.fork(conn, &agent, entry).await?;
+                self.ack(Some(agent), Some(tab))
+            }
+            Command::DefaultModel {
+                workspace,
+                folder,
+                model,
+            } => {
+                let id = self.resolve_workspace(&workspace)?;
+                let updated = self.update_workspace(&id, |w| {
+                    match folder {
+                        Some(folder) => w.folders.entry(folder).or_default().model = model,
+                        None => w.model = model,
+                    }
+                    Ok(())
+                })?;
+                self.publish(&ServerMessage::WorkspaceUpdated {
+                    workspace: self.summary(&updated),
+                });
+                self.ack(None, None)
             }
             Command::Launch(launch) => self.launch(conn, launch).await?,
             Command::Snapshot { workspace } => {
@@ -1758,6 +1866,10 @@ impl Hub {
         label: Option<String>,
     ) -> Result<AgentHandle> {
         let runtime = self.runtime(tab).await?;
+        if let Some(model) = &model {
+            self.model_picked(model);
+        }
+        let model = model.or_else(|| self.new_agent_model(tab, &runtime));
         let handle = runtime.spawn_agent(AgentSpec {
             model,
             label: label.unwrap_or_default(),
@@ -1801,6 +1913,24 @@ impl Hub {
             })?;
         }
         Ok((tab, handle))
+    }
+
+    /// Copies a conversation into a new tab on the same folder.
+    async fn fork(
+        self: &Arc<Self>,
+        conn: &Conn,
+        agent: &str,
+        entry: Option<EntryId>,
+    ) -> Result<(AgentId, TabId)> {
+        self.refuse_attached()?;
+        let (tab, _) = self.open_agent(conn, agent, None).await?;
+        let (workspace, source) = self.tab(&tab)?;
+        let copy = session::fork(agent, entry)?;
+        let name = self.unique_tab_name(&workspace, &source.name);
+        let tab = self.add_tab(&workspace, &name, &source.cwd, source.options)?;
+        self.open_agent(conn, &copy, Some(&tab)).await?;
+        self.activate_tab(&tab)?;
+        Ok((copy, tab))
     }
 
     fn activate_agent(&self, tab: &str, agent: &str) -> Result<()> {
@@ -1897,8 +2027,33 @@ impl Hub {
             WorkspaceChoice::Open(selector) => self.resolve_workspace(selector)?,
             WorkspaceChoice::Last => self.ensure_workspace(&Conn::default())?,
         };
+        let pinned = launch.workspace != WorkspaceChoice::Last;
+        let folder = match &launch.folder {
+            Some(selector) => {
+                let (home, folder) = self.resolve_folder(&workspace, pinned, selector, &cwd)?;
+                workspace = home;
+                Some(folder)
+            }
+            None => None,
+        };
+        let chosen = match &launch.tab {
+            Some(selector) => {
+                let pinned = pinned || folder.is_some();
+                let (home, tab) =
+                    self.resolve_tab(&workspace, pinned, folder.as_deref(), selector)?;
+                workspace = home;
+                Some(tab)
+            }
+            None => None,
+        };
         conn.workspace = Some(workspace.clone());
         self.set_last(&workspace);
+        // Where a new tab opens: `-n` stays in the folder last used.
+        let cwd = match folder.clone() {
+            Some(folder) => folder,
+            None if launch.new_tab => self.active_folder(&workspace).unwrap_or(cwd),
+            None => cwd,
+        };
 
         let new_tab_name = match launch.workspace {
             WorkspaceChoice::New => None,
@@ -1929,13 +2084,22 @@ impl Hub {
             agent = Some(handle.id);
             Some(tab)
         } else if let Some(prompt) = launch.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
-            let name = new_tab_name.unwrap_or_else(|| tab_name(&cwd, Some(prompt)));
-            let tab = self.add_tab(&workspace, &name, &cwd, launch.options.clone())?;
+            let (tab, existing) = match chosen {
+                Some(tab) => {
+                    let agent = self.tab(&tab)?.1.active_agent;
+                    (tab, agent)
+                }
+                None => {
+                    let name = new_tab_name.unwrap_or_else(|| tab_name(&cwd, Some(prompt)));
+                    let tab = self.add_tab(&workspace, &name, &cwd, launch.options.clone())?;
+                    (tab, None)
+                }
+            };
             let reply = self
                 .prompt(
                     conn,
                     Some(tab.clone()),
-                    None,
+                    existing,
                     prompt.to_owned(),
                     Vec::new(),
                     launch.attachments,
@@ -1946,17 +2110,27 @@ impl Hub {
                 agent = id;
             }
             Some(tab)
+        } else if let Some(tab) = chosen {
+            Some(tab)
         } else {
             let current = self
                 .workspace(&workspace)
                 .context("the workspace vanished")?;
-            match (current.active_tab.clone(), &new_tab_name) {
-                (Some(tab), None) if current.tab(&tab).is_some() => Some(tab),
-                _ if current.tabs.is_empty() || new_tab_name.is_some() => {
-                    let name = new_tab_name.unwrap_or_else(|| tab_name(&cwd, None));
+            let recent = match &folder {
+                Some(folder) => current.tab_in(folder),
+                None => current
+                    .active_tab
+                    .as_deref()
+                    .and_then(|id| current.tab(id))
+                    .or(current.tabs.first()),
+            };
+            match recent {
+                Some(tab) if !launch.new_tab && new_tab_name.is_none() => Some(tab.id.clone()),
+                _ => {
+                    let name = new_tab_name
+                        .unwrap_or_else(|| self.unique_tab_name(&workspace, &tab_name(&cwd, None)));
                     Some(self.add_tab(&workspace, &name, &cwd, launch.options.clone())?)
                 }
-                _ => current.tabs.first().map(|t| t.id.clone()),
             }
         };
         if let Some(tab) = &tab {
@@ -1978,6 +2152,96 @@ impl Hub {
             tab,
             agent,
         })
+    }
+
+    /// The folder of the tab last used.
+    fn active_folder(&self, workspace: &str) -> Option<PathBuf> {
+        let workspace = self.workspace(workspace)?;
+        let active = workspace.active_tab.as_deref()?;
+        workspace.tab(active).map(|t| t.cwd.clone())
+    }
+
+    /// The workspace's own id first, then the others' unless it is `pinned`.
+    fn places(&self, workspace: &str, pinned: bool) -> Vec<Workspace> {
+        let state = self.state.lock().unwrap();
+        let (mut own, others): (Vec<_>, Vec<_>) = state
+            .workspaces
+            .iter()
+            .cloned()
+            .partition(|w| w.id == workspace);
+        if !pinned {
+            own.extend(others.into_iter().rev());
+        }
+        own
+    }
+
+    /// A folder by the name of one with tabs, or by path. A path needs no
+    /// tabs yet.
+    fn resolve_folder(
+        &self,
+        workspace: &str,
+        pinned: bool,
+        selector: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, PathBuf)> {
+        let is_path = selector.contains('/') || matches!(selector, "." | ".." | "~");
+        let mut names = Vec::new();
+        for place in self.places(workspace, pinned) {
+            let folders = place.folder_views();
+            let all: Vec<&FolderView> = folders.iter().collect();
+            if !is_path {
+                if let Some(found) = pick(&all, selector, |f| &f.name, |f| &f.name)? {
+                    return Ok((place.id, found.path.clone()));
+                }
+            }
+            names.extend(folders.into_iter().map(|f| f.name));
+        }
+        let path = match selector.starts_with('~') {
+            true => PathBuf::from(selector),
+            false => cwd.join(selector),
+        };
+        match resolve_dir(&path) {
+            Ok(folder) => Ok((workspace.to_owned(), folder)),
+            Err(err) if is_path || names.is_empty() => Err(err),
+            Err(_) => bail!("no workspace `{selector}`; there are: {}", names.join(", ")),
+        }
+    }
+
+    /// A tab by name or id, or by number in its folder, as the tab bar shows it.
+    fn resolve_tab(
+        &self,
+        workspace: &str,
+        pinned: bool,
+        folder: Option<&Path>,
+        selector: &str,
+    ) -> Result<(WorkspaceId, TabId)> {
+        if let Ok(number) = selector.parse::<usize>() {
+            let current = self
+                .workspace(workspace)
+                .context("the workspace vanished")?;
+            let folder = folder
+                .map(Path::to_path_buf)
+                .or_else(|| self.active_folder(workspace))
+                .context("there are no tabs yet")?;
+            let tab = current.tabs_in(&folder).nth(number.saturating_sub(1));
+            return match tab {
+                Some(tab) if number > 0 => Ok((current.id.clone(), tab.id.clone())),
+                _ => bail!("{} has no tab {number}", folder_name(&folder)),
+            };
+        }
+        let mut names = Vec::new();
+        for place in self.places(workspace, pinned) {
+            let tabs: Vec<&Tab> = place
+                .tabs
+                .iter()
+                .filter(|t| folder.is_none_or(|f| t.cwd == f))
+                .collect();
+            if let Some(tab) = pick(&tabs, selector, |t| &t.id, |t| &t.name)? {
+                return Ok((place.id.clone(), tab.id.clone()));
+            }
+            names.extend(tabs.iter().map(|t| t.name.clone()));
+        }
+        bail!("no tab `{selector}`; there are: {}", names.join(", "))
     }
 
     fn open_workspace(&self, conn: &mut Conn, id: &str) -> Result<ServerMessage> {
@@ -2021,14 +2285,15 @@ impl Hub {
 
     fn unique_workspace_name(&self, base: &str) -> String {
         let state = self.state.lock().unwrap();
-        let taken = |name: &str| state.workspaces.iter().any(|w| w.name == name);
-        if !taken(base) {
-            return base.to_owned();
-        }
-        (2..)
-            .map(|n| format!("{base} {n}"))
-            .find(|name| !taken(name))
-            .unwrap_or_else(|| base.to_owned())
+        unique(base, |name| state.workspaces.iter().any(|w| w.name == name))
+    }
+
+    fn unique_tab_name(&self, workspace: &str, base: &str) -> String {
+        let workspace = self.workspace(workspace);
+        unique(base, |name| {
+            let mut tabs = workspace.iter().flat_map(|w| &w.tabs);
+            tabs.any(|t| t.name == name)
+        })
     }
 
     async fn delete_workspace(&self, id: &str, force: bool) -> Result<()> {
@@ -2108,7 +2373,7 @@ impl Hub {
         if spec.reuse {
             let existing = self
                 .workspace(&workspace)
-                .and_then(|w| w.tabs.iter().find(|t| t.cwd == cwd).map(|t| t.id.clone()));
+                .and_then(|w| w.tab_in(&cwd).map(|t| t.id.clone()));
             if let Some(tab) = existing {
                 self.activate_tab(&tab)?;
                 return Ok(tab);
@@ -2116,7 +2381,7 @@ impl Hub {
         }
         let name = match &spec.name {
             Some(name) => clean_name(name)?,
-            None => tab_name(&cwd, None),
+            None => self.unique_tab_name(&workspace, &tab_name(&cwd, None)),
         };
         let tab = self.add_tab(&workspace, &name, &cwd, spec.options)?;
         self.activate_tab(&tab)?;
@@ -2127,7 +2392,7 @@ impl Hub {
     fn tab_for_dir(&self, workspace: &str, cwd: &Path, options: TabOptions) -> Result<TabId> {
         let existing = self
             .workspace(workspace)
-            .and_then(|w| w.tabs.iter().find(|t| t.cwd == cwd).map(|t| t.id.clone()));
+            .and_then(|w| w.tab_in(cwd).map(|t| t.id.clone()));
         match existing {
             Some(tab) => Ok(tab),
             None => self.add_tab(workspace, &tab_name(cwd, None), cwd, options),
@@ -2150,7 +2415,7 @@ impl Hub {
             w.tabs.push(tab);
             index = w.tabs.len() - 1;
             if w.active_tab.is_none() {
-                w.active_tab = Some(id.clone());
+                w.activate(&id);
             }
             Ok(())
         })?;
@@ -2178,12 +2443,19 @@ impl Hub {
                 .iter()
                 .position(|t| t.id == tab)
                 .context("no such tab")?;
-            w.tabs.remove(index);
+            let closed = w.tabs.remove(index);
             if w.active_tab.as_deref() == Some(tab) {
-                w.active_tab = w
-                    .tabs
-                    .get(index.min(w.tabs.len().saturating_sub(1)))
+                // The next one on the same folder, else the nearest.
+                let next = w.tabs[index..]
+                    .iter()
+                    .chain(w.tabs[..index].iter().rev())
+                    .find(|t| t.cwd == closed.cwd)
+                    .or_else(|| w.tabs.get(index.min(w.tabs.len().saturating_sub(1))))
                     .map(|t| t.id.clone());
+                w.active_tab = None;
+                if let Some(next) = next {
+                    w.activate(&next);
+                }
             }
             Ok(())
         })?;
@@ -2229,7 +2501,7 @@ impl Hub {
             return Ok(());
         }
         let updated = self.update_workspace(&workspace, |w| {
-            w.active_tab = Some(tab.to_owned());
+            w.activate(tab);
             Ok(())
         })?;
         self.publish(&ServerMessage::WorkspaceUpdated {
@@ -2315,6 +2587,43 @@ impl Drop for ClientGuard<'_> {
         let clients = self.0.clients.fetch_sub(1, Ordering::SeqCst) - 1;
         self.0.publish(&ServerMessage::Clients { clients });
     }
+}
+
+/// `base`, numbered when it is taken.
+fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    std::iter::once(base.to_owned())
+        .chain((2..).map(|n| format!("{base} {n}")))
+        .find(|name| !taken(name))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// The one thing `selector` names: by id, name, or an unambiguous start of
+/// either. `None` when nothing matches.
+fn pick<'a, T>(
+    items: &[&'a T],
+    selector: &str,
+    id: impl Fn(&T) -> &str,
+    name: impl Fn(&T) -> &str,
+) -> Result<Option<&'a T>> {
+    let wanted = selector.to_lowercase();
+    let rules: [&dyn Fn(&T) -> bool; 4] = [
+        &|item| id(item) == selector || name(item) == selector,
+        &|item| name(item).to_lowercase() == wanted,
+        &|item| name(item).to_lowercase().starts_with(&wanted),
+        &|item| selector.len() >= 4 && id(item).starts_with(selector),
+    ];
+    for rule in rules {
+        let found: Vec<&'a T> = items.iter().copied().filter(|item| rule(item)).collect();
+        match found.as_slice() {
+            [] => {}
+            [one] => return Ok(Some(one)),
+            several => {
+                let names: Vec<&str> = several.iter().map(|item| name(item)).collect();
+                bail!("`{selector}` could be any of: {}", names.join(", "))
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The daemon's own configuration: the user's, without a project's.

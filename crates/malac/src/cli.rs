@@ -45,19 +45,28 @@ pub struct RunArgs {
     /// Use the line-based interface instead of the full-screen one.
     #[arg(long)]
     pub plain: bool,
-    /// Continue the most recent session in this directory.
+    /// Continue the most recent conversation in this directory.
     #[arg(short = 'c', long = "continue")]
     pub continue_last: bool,
-    /// Resume a session by id.
+    /// Resume a conversation by id.
     #[arg(short, long)]
     pub resume: Option<String>,
-    /// Start a fresh workspace; the current one stays resumable.
-    #[arg(short = 'n', long = "new", conflicts_with = "workspace")]
-    pub new_workspace: bool,
-    /// Open a workspace by name or id.
+    /// Open a new tab, in the session and workspace last used.
+    #[arg(short = 'n', long = "new", conflicts_with = "tab")]
+    pub new_tab: bool,
+    /// Start a new session, with a workspace for this folder.
+    #[arg(short = 'N', long, conflicts_with = "session_name")]
+    pub new_session: bool,
+    /// Open a session by name or id.
+    #[arg(short = 's', long = "session", value_name = "SESSION")]
+    pub session_name: Option<String>,
+    /// Open a workspace by name, or any folder by path (`-w .`).
     #[arg(short = 'w', long)]
     pub workspace: Option<String>,
-    /// Name the new tab, or with -n the new workspace.
+    /// Open a tab by name, id or its number in the workspace.
+    #[arg(short = 't', long)]
+    pub tab: Option<String>,
+    /// Name the new tab, or with -N the new session.
     #[arg(long)]
     pub name: Option<String>,
     /// Use the daemon of a saved connection (`malac remote list`) instead
@@ -111,13 +120,16 @@ impl SessionOptions {
 impl RunArgs {
     /// What these arguments ask a daemon client to open.
     pub fn launch(&self, cwd: &std::path::Path, prompt: &str) -> Launch {
-        let workspace = match (&self.workspace, self.new_workspace) {
+        let workspace = match (&self.session_name, self.new_session) {
             (Some(selector), _) => WorkspaceChoice::Open(selector.clone()),
             (None, true) => WorkspaceChoice::New,
             (None, false) => WorkspaceChoice::Last,
         };
         Launch {
             workspace,
+            folder: self.workspace.clone(),
+            tab: self.tab.clone(),
+            new_tab: self.new_tab,
             cwd: cwd.to_path_buf(),
             name: self.name.clone(),
             session: self.resume.clone(),
@@ -138,15 +150,16 @@ enum Command {
         #[command(subcommand)]
         action: Option<daemon::DaemonAction>,
     },
-    /// List, rename or delete workspaces.
-    Workspaces {
-        #[command(subcommand)]
-        action: Option<commands::WorkspacesAction>,
-    },
-    /// List, show or delete saved sessions.
+    /// List sessions with their workspaces and tabs; rename or delete them.
+    #[command(alias = "workspaces")]
     Sessions {
         #[command(subcommand)]
         action: Option<commands::SessionsAction>,
+    },
+    /// List, show or delete saved conversations.
+    Conversations {
+        #[command(subcommand)]
+        action: Option<commands::ConversationsAction>,
     },
     /// Add or list model providers.
     Provider {
@@ -331,6 +344,7 @@ fn prompt_starts_with_subcommand(args: &[OsString], err: &clap::Error) -> bool {
         "daemon",
         "workspaces",
         "sessions",
+        "conversations",
         "provider",
         "config",
         "memory",
@@ -363,8 +377,8 @@ pub async fn main() -> i32 {
         None => repl::run(cli.run).await,
         Some(Command::Web(args)) => web::run(args).await.map(|_| 0),
         Some(Command::Daemon { action }) => daemon::command(action).await,
-        Some(Command::Workspaces { action }) => commands::workspaces(action).await.map(|_| 0),
-        Some(Command::Sessions { action }) => commands::sessions(action).map(|_| 0),
+        Some(Command::Sessions { action }) => commands::sessions(action).await.map(|_| 0),
+        Some(Command::Conversations { action }) => commands::conversations(action).map(|_| 0),
         Some(Command::Provider { action }) => commands::provider(action).await.map(|_| 0),
         Some(Command::Config { action }) => commands::config(action).map(|_| 0),
         Some(Command::Memory { action }) => commands::memory(action).await.map(|_| 0),
@@ -474,8 +488,8 @@ mod tests {
         let cli = parse(&["malac", "daemon", "the", "build"]);
         assert_eq!(cli.run.prompt.join(" "), "daemon the build");
         assert!(matches!(
-            parse(&["malac", "workspaces"]).command,
-            Some(Command::Workspaces { action: None })
+            parse(&["malac", "sessions"]).command,
+            Some(Command::Sessions { action: None })
         ));
     }
 
@@ -502,35 +516,35 @@ mod tests {
     }
 
     #[test]
-    fn workspace_flags() {
+    fn flags_that_say_where() {
         let cwd = std::path::Path::new("/src/app");
-        let cli = parse(&["malac", "-n", "--name", "release", "ship", "it"]);
-        assert!(cli.run.new_workspace);
+        let cli = parse(&["malac", "-N", "--name", "release", "ship", "it"]);
         let launch = cli.run.launch(cwd, &cli.run.prompt.join(" "));
         assert_eq!(launch.workspace, WorkspaceChoice::New);
         assert_eq!(launch.name.as_deref(), Some("release"));
         assert_eq!(launch.prompt.as_deref(), Some("ship it"));
 
-        let cli = parse(&["malac", "-w", "work", "--name", "api", "-y", "fix", "tests"]);
-        let launch = cli.run.launch(cwd, &cli.run.prompt.join(" "));
+        let launch = parse(&["malac", "-s", "work", "-w", "api", "-t", "2"])
+            .run
+            .launch(cwd, "");
         assert_eq!(launch.workspace, WorkspaceChoice::Open("work".into()));
-        assert_eq!(launch.name.as_deref(), Some("api"));
+        assert_eq!(launch.folder.as_deref(), Some("api"));
+        assert_eq!(launch.tab.as_deref(), Some("2"));
+        assert!(!launch.new_tab && launch.prompt.is_none());
+
+        let cli = parse(&["malac", "-n", "-y", "fix", "tests"]);
+        let launch = cli.run.launch(cwd, &cli.run.prompt.join(" "));
+        assert!(launch.new_tab);
+        assert_eq!(launch.workspace, WorkspaceChoice::Last);
         assert_eq!(launch.options.mode, Some(Mode::Autopilot));
         assert_eq!(launch.cwd, cwd);
 
-        let cli = parse(&["malac", "--workspace=work"]);
-        let launch = cli.run.launch(cwd, "");
-        assert_eq!(launch.workspace, WorkspaceChoice::Open("work".into()));
-        assert!(launch.prompt.is_none());
-
         let launch = parse(&["malac", "-r", "abc"]).run.launch(cwd, "");
-        assert_eq!(launch.workspace, WorkspaceChoice::Last);
         assert_eq!(launch.session.as_deref(), Some("abc"));
 
-        let args: Vec<OsString> = ["malac", "-n", "-w", "work"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        assert!(Cli::try_parse_from(&args).is_err(), "-n and -w conflict");
+        for clash in [["-N", "-s", "work"], ["-n", "-t", "2"]] {
+            let args = std::iter::once("malac").chain(clash);
+            assert!(Cli::try_parse_from(args).is_err(), "{clash:?}");
+        }
     }
 }

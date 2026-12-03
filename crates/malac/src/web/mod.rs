@@ -29,7 +29,7 @@ use axum::{Json, Router};
 use clap::Args;
 use futures::{SinkExt, StreamExt};
 use malac_core::permission::Approver;
-use malac_core::{Runtime, session, update};
+use malac_core::{Runtime, attach, session, update};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -213,6 +213,7 @@ impl Server {
         let api = Router::new()
             .route("/api/state", get(api_state))
             .route("/api/sessions", get(api_sessions))
+            .route("/api/sessions/{id}/tree", get(api_session_tree))
             .route(
                 "/api/sessions/{id}",
                 get(api_session).delete(settings::delete_session),
@@ -560,9 +561,29 @@ async fn api_sessions(Query(query): Query<SessionsQuery>) -> Result<Json<Value>,
 async fn api_session(Path(id): Path<String>) -> Response {
     match session::load(&id) {
         Ok(t) => {
-            Json(json!({ "meta": t.meta, "history": t.history, "usage": t.usage, "decisions": t.decisions }))
-                .into_response()
+            let (entries, history): (Vec<_>, Vec<_>) = t
+                .history
+                .iter()
+                .map(|(entry, message)| (*entry, attach::displayed(message)))
+                .unzip();
+            Json(json!({
+                "meta": t.meta,
+                "history": history,
+                // Each message's place in the transcript.
+                "entries": entries,
+                "usage": t.usage,
+                "decisions": t.decisions,
+            }))
+            .into_response()
         }
+        Err(err) => (StatusCode::NOT_FOUND, format!("{err:#}")).into_response(),
+    }
+}
+
+/// The places a conversation can go back to, on every branch.
+async fn api_session_tree(Path(id): Path<String>) -> Response {
+    match session::load(&id) {
+        Ok(t) => Json(json!({ "points": t.tree.points() })).into_response(),
         Err(err) => (StatusCode::NOT_FOUND, format!("{err:#}")).into_response(),
     }
 }
