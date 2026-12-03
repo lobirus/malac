@@ -113,13 +113,12 @@ fn to_wire_messages(messages: &[Message]) -> Vec<Value> {
             Some(json!({ "role": role, "content": content }))
         })
         .collect();
-    // Rolling cache breakpoint on the newest turn.
-    if let Some(block) = out
-        .last_mut()
-        .and_then(|m| m["content"].as_array_mut())
-        .and_then(|c| c.last_mut())
-    {
-        block["cache_control"] = json!({ "type": "ephemeral" });
+    // Rolling cache breakpoints: the newest turn, and the one before it,
+    // which the last request wrote. Lookups only go back 20 blocks.
+    for message in out.iter_mut().rev().filter(|m| m["role"] == "user").take(2) {
+        if let Some(block) = message["content"].as_array_mut().and_then(|c| c.last_mut()) {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
     }
     out
 }

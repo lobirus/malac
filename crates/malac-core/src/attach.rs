@@ -58,10 +58,29 @@ const RECALLED: &str = "<recalled-memories>";
 pub const COMMAND_EXPANSION: &str = "<command-expansion>";
 /// Context from plugin hooks, added before what was typed.
 pub const HOOK_CONTEXT: &str = "<hook-context>";
+/// What malac itself tells the agent as the conversation goes on (the
+/// environment, the permission mode), so the system prompt never changes.
+pub const SESSION_CONTEXT: &str = "<session-context>";
+
+/// A [`SESSION_CONTEXT`] block.
+pub fn session_context(text: &str) -> Block {
+    Block::text(format!("{SESSION_CONTEXT}\n{text}\n</session-context>"))
+}
+
+/// A message as front ends show it: without the context malac added, except
+/// recalled memories, which they show on their own.
+pub fn displayed(message: &crate::message::Message) -> crate::message::Message {
+    let mut message = message.clone();
+    message.content.retain(|block| match block {
+        Block::Text { text } => text.starts_with(RECALLED) || !is_added(text),
+        _ => true,
+    });
+    message
+}
 
 /// Whether a text block is context malac added to a prompt.
 fn is_added(text: &str) -> bool {
-    [RECALLED, COMMAND_EXPANSION, HOOK_CONTEXT]
+    [RECALLED, COMMAND_EXPANSION, HOOK_CONTEXT, SESSION_CONTEXT]
         .iter()
         .any(|tag| text.starts_with(tag))
 }

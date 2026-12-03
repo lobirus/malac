@@ -48,7 +48,15 @@ impl OpenAi {
 #[async_trait]
 impl Provider for OpenAi {
     async fn complete(&self, req: &Request<'_>, on_delta: DeltaSink<'_>) -> Result<Completion> {
-        let resp = send(self.post("/chat/completions").json(&request_body(req))).await?;
+        let mut body = request_body(req);
+        // Other servers may refuse a field they do not know.
+        if let Some(key) = req
+            .cache_key
+            .filter(|_| self.base_url.contains("//api.openai.com"))
+        {
+            body["prompt_cache_key"] = key.into();
+        }
+        let resp = send(self.post("/chat/completions").json(&body)).await?;
         let mut events = resp.bytes_stream().eventsource();
         let mut acc = Accumulator::default();
         while let Some(event) = events.next().await {

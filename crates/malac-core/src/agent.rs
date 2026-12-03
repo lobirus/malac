@@ -22,9 +22,9 @@ use crate::commands;
 use crate::config::ModelConfig;
 use crate::event::{AgentId, Event, Level, TurnStatus};
 use crate::message::{Block, Message, Role, StopReason, Usage};
-use crate::permission::{Decision, PermissionRequest, Verdict};
+use crate::permission::{Decision, Mode, PermissionRequest, Verdict};
 use crate::plugins::hooks::{self, Decision as HookDecision};
-use crate::prompt::{self, PromptInputs};
+use crate::prompt::{self, PromptInputs, Surroundings};
 use crate::provider::{Completion, Delta, ProviderError, Request, ToolSpec};
 use crate::runtime::{AgentSpec, Runtime};
 use crate::session::{self, DecisionRecord, Record, SessionLog, SessionMeta, Transcript};
@@ -32,6 +32,7 @@ use crate::tools::{
     AGENT_TOOLS, FileTracker, RecentImages, SessionEnv, Tool, ToolContext, ToolKind, ToolOutput,
     truncate_chars, truncate_middle,
 };
+use crate::tree::{EntryId, Node};
 
 const DEFAULT_MAX_TOKENS: u32 = 16_384;
 const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
@@ -40,8 +41,11 @@ const DEFAULT_MAX_STEPS: u32 = 200;
 const MAX_CONTINUATIONS: u32 = 3;
 const MAX_ATTEMPTS: u32 = 4;
 const PREVIEW_CHARS: usize = 4000;
-/// Images kept in the request; older screenshots are replaced by a placeholder.
-const MAX_IMAGES: usize = 4;
+/// Newest images always kept in the request; older ones are replaced by a placeholder.
+const KEEP_IMAGES: usize = 4;
+/// Older images go this many at a time, since each time changes earlier
+/// messages and costs the provider's prompt cache.
+const DROP_IMAGES: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -109,6 +113,20 @@ enum Command {
     },
     SetModel(String),
     Compact,
+    EditHistory {
+        edit: HistoryEdit,
+        reply: oneshot::Sender<Result<()>>,
+    },
+}
+
+/// A change to what the conversation continues from.
+#[derive(Debug, Clone, Copy)]
+pub enum HistoryEdit {
+    /// Continue after this entry, on a new branch; `None` is the start.
+    Rewind(Option<EntryId>),
+    /// Whether a response the user stopped stays in the context; `None` is
+    /// the latest one.
+    KeepStopped { entry: Option<EntryId>, keep: bool },
 }
 
 #[derive(Clone)]
@@ -172,6 +190,16 @@ impl AgentHandle {
 
     pub fn compact(&self) {
         self.enqueue(Command::Compact);
+    }
+
+    /// Changes what the conversation continues from. Only while it is idle.
+    pub async fn edit_history(&self, edit: HistoryEdit) -> Result<()> {
+        if self.is_busy() {
+            bail!("the agent is working; stop it first");
+        }
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Command::EditHistory { edit, reply });
+        rx.await.map_err(|_| anyhow!("agent stopped"))?
     }
 
     /// Resolves once the agent has no running or queued work.
@@ -240,7 +268,7 @@ pub(crate) fn spawn(
 
     let (info, messages, usage, log) = match transcript {
         Some(t) => {
-            let log = SessionLog::reopen(&t.meta.id)?;
+            let log = SessionLog::reopen(&t.meta.id, t.tree.len())?;
             let info = AgentInfo {
                 id: t.meta.id,
                 label,
@@ -277,8 +305,6 @@ pub(crate) fn spawn(
     let tools = select_tools(&runtime, spec.depth, agent_type.as_ref(), spec.read_only);
     let system = prompt::build(&PromptInputs {
         runtime: &runtime,
-        cwd: &info.cwd,
-        model: &choice.spec,
         depth: spec.depth,
         agent_type: agent_type.as_ref(),
     });
@@ -339,6 +365,8 @@ pub(crate) fn spawn(
         image_notes: HashMap::new(),
         recall_failed: false,
         started: false,
+        plugin_context: String::new(),
+        told: None,
         agent_type: agent_type.map(|t| t.name),
     };
     tokio::spawn(agent.run(rx));
@@ -386,7 +414,10 @@ struct Agent {
     runtime: Arc<Runtime>,
     shared: Arc<Shared>,
     choice: ModelChoice,
+    /// Never changes, like `specs`: providers cache a request's beginning,
+    /// and everything after the first difference is processed again.
     system: String,
+    /// Only ever added to, short of compaction and the user's own edits.
     messages: Vec<Message>,
     tools: Vec<Arc<dyn Tool>>,
     specs: Vec<ToolSpec>,
@@ -402,9 +433,18 @@ struct Agent {
     recall_failed: bool,
     /// Whether the session-start hooks ran.
     started: bool,
+    /// What they added.
+    plugin_context: String,
+    /// What the model was last told of its situation, while that is in the context.
+    told: Option<Told>,
     /// Continued from a saved transcript.
     resumed: bool,
     agent_type: Option<String>,
+}
+
+struct Told {
+    mode: Mode,
+    surroundings: Surroundings,
 }
 
 #[derive(Debug)]
@@ -464,8 +504,74 @@ impl Agent {
                     }
                     self.shared.update(|s| s.pending -= 1);
                 }
+                Command::EditHistory { edit, reply } => {
+                    let _ = reply.send(self.edit_history(edit));
+                }
             }
         }
+    }
+
+    fn edit_history(&mut self, edit: HistoryEdit) -> Result<()> {
+        let tree = session::load(self.id())?.tree;
+        match edit {
+            HistoryEdit::Rewind(entry) => {
+                if !tree.can_continue_after(entry) {
+                    bail!("the conversation cannot continue from there");
+                }
+                self.log.append(&Record::Head { entry });
+                // It must read files again before changing them.
+                self.files = FileTracker::default();
+            }
+            HistoryEdit::KeepStopped { entry, keep } => {
+                let path = tree.current();
+                let entry = path
+                    .iter()
+                    .rev()
+                    .filter(|(_, node)| matches!(node, Node::Message(m) if m.stopped.is_some()))
+                    .map(|(id, _)| *id)
+                    .find(|id| entry.is_none_or(|wanted| wanted == *id))
+                    .context("no stopped response there")?;
+                self.log.append(&Record::Stopped { entry, keep });
+            }
+        }
+        self.messages = session::load(self.id())?.messages;
+        self.last_context = 0;
+        self.told = None;
+        self.emit(Event::HistoryChanged);
+        Ok(())
+    }
+
+    /// What the model should know that it was not told yet: all of it at
+    /// first, then what changed. This goes into messages, so the system
+    /// prompt stays as it is.
+    fn news(&mut self, new_turn: bool) -> Option<Block> {
+        let mode = self.runtime.policy.mode();
+        let depth = self.shared.info.depth;
+        let cwd = &self.shared.info.cwd;
+        let mut parts = Vec::new();
+        match &mut self.told {
+            None => {
+                let surroundings = Surroundings::now(cwd, &self.choice.spec);
+                parts.push(prompt::environment(cwd, &self.runtime, &surroundings));
+                parts.push(prompt::autonomy(mode, depth));
+                if !self.plugin_context.is_empty() {
+                    parts.push(format!("# Context from plugins\n\n{}", self.plugin_context));
+                }
+                self.told = Some(Told { mode, surroundings });
+            }
+            Some(told) => {
+                if new_turn {
+                    let now = Surroundings::now(cwd, &self.choice.spec);
+                    parts.extend(now.changes_since(&told.surroundings));
+                    told.surroundings = now;
+                }
+                if told.mode != mode {
+                    parts.push(prompt::autonomy(mode, depth));
+                    told.mode = mode;
+                }
+            }
+        }
+        (!parts.is_empty()).then(|| attach::session_context(&parts.join("\n\n")))
     }
 
     async fn prompt(&mut self, content: Vec<Block>) -> Result<String> {
@@ -571,6 +677,7 @@ impl Agent {
         if let Some(recalled) = self.recall(&text).await {
             content.insert(0, Block::text(recalled));
         }
+        content.splice(0..0, self.news(true));
         self.push_user(content);
 
         let max_steps = self.runtime.config.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
@@ -583,6 +690,9 @@ impl Agent {
                 return Err(Cancelled.into());
             }
             self.maybe_compact().await;
+            if let Some(news) = self.news(false) {
+                self.push_user(vec![news]);
+            }
             self.set_activity("thinking");
             let completion = self.call_model(cancel).await?;
             self.record_usage(&completion);
@@ -590,13 +700,14 @@ impl Agent {
             let message = completion.message;
             let calls = calls_in(&message);
             let cut_off = completion.stop == StopReason::MaxTokens && calls.is_empty();
-            self.push(if cut_off {
-                replayable(&message)
+            let entry = self.push(if cut_off {
+                message.replayable("My notes before the cut-off")
             } else {
                 message.clone()
             });
             self.emit(Event::AssistantMessage {
                 message: message.clone(),
+                entry: Some(entry),
             });
 
             if calls.is_empty() {
@@ -613,7 +724,7 @@ impl Agent {
                     Level::Warning,
                     "the response hit the output token limit; asking the model to continue",
                 );
-                self.push_user(vec![Block::text(continue_prompt(&message))]);
+                self.push_user(vec![attach::session_context(continue_prompt(&message))]);
                 continue;
             }
             cut_offs = 0;
@@ -623,7 +734,7 @@ impl Agent {
             if steps > max_steps {
                 self.notice(Level::Warning, format!("stopped after {max_steps} steps"));
                 let mut refused = refuse(&calls, "step limit reached; stop and report");
-                refused.push(Block::text(format!(
+                refused.push(attach::session_context(&format!(
                     "You have used all {max_steps} steps for this request, so tools are off now. \
                      Write your final report: what you did, what works, what is left or unverified."
                 )));
@@ -643,9 +754,10 @@ impl Agent {
         self.record_usage(&completion);
         let message = completion.message;
         let calls = calls_in(&message);
-        self.push(message.clone());
+        let entry = self.push(message.clone());
         self.emit(Event::AssistantMessage {
             message: message.clone(),
+            entry: Some(entry),
         });
         if !calls.is_empty() {
             self.push_user(refuse(&calls, "step limit reached; tools are off"));
@@ -665,6 +777,7 @@ impl Agent {
         });
         self.emit(Event::AssistantMessage {
             message: Message::assistant(vec![Block::text(report.clone())]),
+            entry: None,
         });
         report
     }
@@ -678,7 +791,7 @@ impl Agent {
     }
 
     /// Runs the plugins' session-start hooks once, before the first
-    /// request, and adds what they print to the system prompt.
+    /// request, and keeps what they print for the model.
     async fn start_session(&mut self) {
         if self.started {
             return;
@@ -697,33 +810,44 @@ impl Agent {
         let context = hooks
             .session_start(&self.hook_session(), source, subagent.as_deref())
             .await;
-        if !context.is_empty() {
-            self.system.push_str(&format!(
-                "\n\n# Context from plugins\n\n{}",
-                context.join("\n\n")
-            ));
-        }
+        self.plugin_context = context.join("\n\n");
     }
 
-    fn push(&mut self, message: Message) {
-        self.log.append(&Record::Message {
+    fn push(&mut self, message: Message) -> EntryId {
+        let entry = self.log.append(&Record::Message {
             message: message.clone(),
         });
-        self.messages.push(message);
+        session::continue_with(&mut self.messages, message);
+        entry
     }
 
-    /// Adds user content, merging into a trailing user message so roles keep alternating.
     fn push_user(&mut self, content: Vec<Block>) {
-        if let Some(last) = self.messages.last_mut() {
-            if last.role == Role::User {
-                last.content.extend(content.clone());
-                self.log.append(&Record::Message {
-                    message: Message::user(content),
-                });
-                return;
-            }
-        }
         self.push(Message::user(content));
+    }
+
+    /// Keeps what was ready of a response the user stopped. Whether it
+    /// stays in the context is a setting, and the user's to change.
+    fn keep_stopped(&mut self, thinking: String, text: String) {
+        let mut content = Vec::new();
+        if !thinking.trim().is_empty() {
+            content.push(Block::Thinking {
+                text: thinking,
+                signature: None,
+            });
+        }
+        if !text.trim().is_empty() {
+            content.push(Block::text(text));
+        }
+        if content.is_empty() {
+            return;
+        }
+        let mut message = Message::assistant(content);
+        message.stopped = Some(self.runtime.config.context.keep_stopped);
+        let entry = self.push(message.clone());
+        self.emit(Event::AssistantMessage {
+            message,
+            entry: Some(entry),
+        });
     }
 
     fn record_usage(&mut self, completion: &Completion) {
@@ -775,14 +899,9 @@ impl Agent {
         let provider = self.runtime.provider(&self.choice.provider)?;
         let prepared = self.prepare_messages().await;
         let messages = prepared.as_deref().unwrap_or(&self.messages);
-        let system = format!(
-            "{}\n\n{}",
-            self.system,
-            prompt::autonomy(self.runtime.policy.mode(), self.shared.info.depth)
-        );
         let request = Request {
             model: &self.choice.model,
-            system: &system,
+            system: &self.system,
             messages,
             tools: &self.specs,
             max_tokens: self
@@ -792,23 +911,33 @@ impl Agent {
                 .unwrap_or(DEFAULT_MAX_TOKENS),
             temperature: self.choice.config.temperature,
             thinking_budget: self.choice.config.thinking_budget,
+            cache_key: Some(self.id()),
         };
 
         let bus = &self.runtime.bus;
         let id = self.shared.info.id.as_str();
         let mut attempt = 0;
+        // What has streamed, in case the user stops it.
+        let mut thinking = String::new();
+        let mut answer = String::new();
         loop {
             attempt += 1;
             let mut streamed = false;
             let mut sink = |delta: Delta<'_>| {
                 streamed = true;
                 let event = match delta {
-                    Delta::Text(text) => Event::TextDelta {
-                        text: text.to_owned(),
-                    },
-                    Delta::Thinking(text) => Event::ThinkingDelta {
-                        text: text.to_owned(),
-                    },
+                    Delta::Text(text) => {
+                        answer.push_str(text);
+                        Event::TextDelta {
+                            text: text.to_owned(),
+                        }
+                    }
+                    Delta::Thinking(text) => {
+                        thinking.push_str(text);
+                        Event::ThinkingDelta {
+                            text: text.to_owned(),
+                        }
+                    }
                     Delta::ToolCall { name } => Event::ToolCallStreaming {
                         tool: name.to_owned(),
                     },
@@ -817,7 +946,7 @@ impl Agent {
             };
             let result = tokio::select! {
                 result = provider.complete(&request, &mut sink) => result,
-                _ = cancel.cancelled() => return Err(Cancelled.into()),
+                _ = cancel.cancelled() => break,
             };
             let err = match result {
                 Ok(completion) => return Ok(completion),
@@ -839,9 +968,11 @@ impl Agent {
             );
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
-                _ = cancel.cancelled() => return Err(Cancelled.into()),
+                _ = cancel.cancelled() => break,
             }
         }
+        self.keep_stopped(thinking, answer);
+        Err(Cancelled.into())
     }
 
     async fn run_tools(&mut self, calls: &[Call], cancel: &CancellationToken) -> Vec<Block> {
@@ -1067,6 +1198,7 @@ impl Agent {
             max_tokens: 8192,
             temperature: None,
             thinking_budget: None,
+            cache_key: None,
         };
         let completion = provider.complete(&request, &mut |_| {}).await?;
         let summary = completion.message.text();
@@ -1078,6 +1210,7 @@ impl Agent {
             summary: summary.clone(),
         });
         self.last_context = 0;
+        self.told = None;
         self.emit(Event::Compacted { summary });
         Ok(())
     }
@@ -1088,12 +1221,13 @@ impl Agent {
     async fn prepare_messages(&mut self) -> Option<Vec<Message>> {
         let total = self.messages.iter().map(image_count).sum::<usize>();
         let describe = self.choice.config.vision == Some(false) && total > 0;
-        if total <= MAX_IMAGES && !describe {
+        let stale = stale_images(total);
+        if stale == 0 && !describe {
             return None;
         }
         let vision = self.runtime.config.vision_model.clone();
         let mut messages = self.messages.clone();
-        drop_stale_images(&mut messages, MAX_IMAGES);
+        drop_images(&mut messages, stale);
         if !describe {
             return Some(messages);
         }
@@ -1159,38 +1293,15 @@ fn refuse(calls: &[Call], reason: &str) -> Vec<Block> {
         .collect()
 }
 
-/// A response cut off at the output limit, in a form every provider can
-/// replay: unfinished thinking has no signature and is not sent back, so it
-/// becomes visible notes the next response can build on.
-fn replayable(message: &Message) -> Message {
-    let mut content: Vec<Block> = message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            Block::Thinking { text, .. } if text.trim().is_empty() => None,
-            Block::Thinking { text, .. } => Some(Block::text(format!(
-                "(My notes before the cut-off)\n{text}"
-            ))),
-            other => Some(other.clone()),
-        })
-        .collect();
-    if content.is_empty() {
-        content.push(Block::text("(cut off before any output)"));
-    }
-    Message::assistant(content)
-}
-
 /// What to ask after a response was cut off at the output limit.
-fn continue_prompt(message: &Message) -> String {
+fn continue_prompt(message: &Message) -> &'static str {
     if message.text().trim().is_empty() {
         "Your last response hit the output limit while you were still thinking, before you did \
          anything; your notes so far are above. Stop deliberating and act now: make the next tool \
          call (for example, write the first file) and settle the remaining details as you go."
-            .to_owned()
     } else {
         "Your last response hit the output limit. Continue exactly where it stopped, without \
          repeating what you already wrote."
-            .to_owned()
     }
 }
 
@@ -1241,11 +1352,14 @@ fn image_count(message: &Message) -> usize {
 }
 
 /// Replaces all but the newest `keep` images with a placeholder.
-fn drop_stale_images(messages: &mut [Message], keep: usize) {
-    let mut slots: Vec<&mut Block> = messages.iter_mut().flat_map(image_slots).collect();
-    let stale = slots.len().saturating_sub(keep);
-    for slot in slots.iter_mut().take(stale) {
-        **slot = Block::text("[older image removed to save context]");
+/// How many of `total` images to leave out, oldest first.
+fn stale_images(total: usize) -> usize {
+    total.saturating_sub(KEEP_IMAGES) / DROP_IMAGES * DROP_IMAGES
+}
+
+fn drop_images(messages: &mut [Message], count: usize) {
+    for slot in messages.iter_mut().flat_map(image_slots).take(count) {
+        *slot = Block::text("[older image removed to save context]");
     }
 }
 
@@ -1295,6 +1409,7 @@ async fn describe_image(
         max_tokens: 2000,
         temperature: None,
         thinking_budget: None,
+        cache_key: None,
     };
     Ok(provider
         .complete(&request, &mut |_| {})
@@ -1355,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_newest_images() {
+    fn old_images_go_in_steps() {
         let mut messages = vec![
             Message::user(vec![image(1), Block::text("look")]),
             Message::user(vec![Block::ToolResult {
@@ -1365,7 +1480,7 @@ mod tests {
             }]),
             Message::user(vec![image(3)]),
         ];
-        drop_stale_images(&mut messages, 2);
+        drop_images(&mut messages, 1);
         assert!(matches!(messages[0].content[0], Block::Text { .. }));
         let Block::ToolResult { content, .. } = &messages[1].content[0] else {
             panic!("tool result expected");
@@ -1373,6 +1488,9 @@ mod tests {
         assert_eq!(content[1], image(2));
         assert_eq!(messages[2].content[0], image(3));
         assert_eq!(messages.iter().map(image_count).sum::<usize>(), 2);
+
+        let stale: Vec<usize> = (10..=21).map(stale_images).collect();
+        assert_eq!(stale, [0, 0, 8, 8, 8, 8, 8, 8, 8, 8, 16, 16], "in steps");
     }
 
     #[test]

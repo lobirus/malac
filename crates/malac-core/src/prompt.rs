@@ -15,26 +15,20 @@ pub const COMPACT: &str = include_str!("../prompts/compact.md");
 
 pub struct PromptInputs<'a> {
     pub runtime: &'a Runtime,
-    pub cwd: &'a Path,
-    pub model: &'a str,
     pub depth: u32,
     pub agent_type: Option<&'a AgentType>,
 }
 
-/// The stable part of the prompt, built once per agent.
+/// The system prompt, built once per agent. Providers cache a request's
+/// beginning, so it holds nothing that changes as the agent works (see
+/// [`environment`] and [`autonomy`]), what changes least comes first, and
+/// what sets one agent apart comes last.
 pub fn build(inputs: &PromptInputs<'_>) -> String {
     let runtime = inputs.runtime;
     let mut sections = vec![BASE.trim().to_owned()];
-    if inputs.depth > 0 {
-        sections.push(SUBAGENT.trim().to_owned());
-    }
-    if let Some(agent) = inputs.agent_type {
-        sections.push(format!("# Role: {}\n\n{}", agent.name, agent.instructions));
-    }
     if let Some(credit) = attribution(&runtime.config.attribution) {
         sections.push(credit);
     }
-    sections.push(environment(inputs.cwd, runtime, inputs.model));
 
     for file in &runtime.instructions {
         sections.push(format!(
@@ -63,14 +57,6 @@ pub fn build(inputs: &PromptInputs<'_>) -> String {
         ));
     }
 
-    if let Some(knowledge) = &runtime.context.knowledge {
-        sections.push(format!(
-            "# Project knowledge\n\nWhat earlier sessions learned about this project, from {} (each entry is a \
-             project memory).\n\n{knowledge}",
-            crate::context::knowledge::path(&runtime.project_root).display()
-        ));
-    }
-
     if runtime.context.index.is_some() {
         sections.push(
             "# Project index\n\n`.malac/index.md` maps this repository: its tree with file counts, languages, \
@@ -87,31 +73,6 @@ pub fn build(inputs: &PromptInputs<'_>) -> String {
             "# Project docs\n\nThe project's documentation, not loaded. Read the ones that bear on the task.\n\n{}",
             crate::context::docs::render(&runtime.context.docs)
         ));
-    }
-
-    if runtime.memory.enabled() {
-        let project_in_knowledge = runtime.context.knowledge.is_some();
-        let scope = project_in_knowledge.then_some(Scope::Global);
-        let index = runtime.memory.prompt_index(scope);
-        let mut memory = String::from(
-            "# Memory\n\nYou have persistent memory across sessions. Save durable facts with `memory_save`: \
-             the user's preferences and corrections with scope `global`; what you learn about this project with \
-             scope `project` and a `kind` (`command` for how to build, test and run it, `convention`, `gotcha`, \
-             `decision` with its reason, or `note`). Project memories are committed in `.malac/` and listed in \
-             `.malac/MALAC.md`, so they reach the next session, other machines and teammates. Instructions for \
-             agents belong in AGENTS.md, which the user owns: suggest changes to it rather than writing it \
-             unasked. Update or forget memories that turn out wrong. Read a memory's file when its description \
-             looks relevant.",
-        );
-        if !index.is_empty() {
-            memory.push_str(if project_in_knowledge {
-                "\n\nSaved global memories (project ones are under Project knowledge):\n"
-            } else {
-                "\n\nSaved memories:\n"
-            });
-            memory.push_str(&index);
-        }
-        sections.push(memory);
     }
 
     let skills: Vec<String> = runtime
@@ -141,7 +102,7 @@ pub fn build(inputs: &PromptInputs<'_>) -> String {
     }
 
     if inputs.depth < runtime.config.agents.max_depth {
-        if let Some(models) = models_section(&runtime.config, inputs.model) {
+        if let Some(models) = models_section(&runtime.config) {
             sections.push(models);
         }
     }
@@ -150,6 +111,46 @@ pub fn build(inputs: &PromptInputs<'_>) -> String {
         sections.push(format!(
             "# Instructions from the `{server}` tool server\n\n{text}"
         ));
+    }
+
+    if let Some(knowledge) = &runtime.context.knowledge {
+        sections.push(format!(
+            "# Project knowledge\n\nWhat earlier sessions learned about this project, from {} (each entry is a \
+             project memory).\n\n{knowledge}",
+            crate::context::knowledge::path(&runtime.project_root).display()
+        ));
+    }
+
+    if runtime.memory.enabled() {
+        let project_in_knowledge = runtime.context.knowledge.is_some();
+        let scope = project_in_knowledge.then_some(Scope::Global);
+        let index = runtime.memory.prompt_index(scope);
+        let mut memory = String::from(
+            "# Memory\n\nYou have persistent memory across sessions. Save durable facts with `memory_save`: \
+             the user's preferences and corrections with scope `global`; what you learn about this project with \
+             scope `project` and a `kind` (`command` for how to build, test and run it, `convention`, `gotcha`, \
+             `decision` with its reason, or `note`). Project memories are committed in `.malac/` and listed in \
+             `.malac/MALAC.md`, so they reach the next session, other machines and teammates. Instructions for \
+             agents belong in AGENTS.md, which the user owns: suggest changes to it rather than writing it \
+             unasked. Update or forget memories that turn out wrong. Read a memory's file when its description \
+             looks relevant.",
+        );
+        if !index.is_empty() {
+            memory.push_str(if project_in_knowledge {
+                "\n\nSaved global memories (project ones are under Project knowledge):\n"
+            } else {
+                "\n\nSaved memories:\n"
+            });
+            memory.push_str(&index);
+        }
+        sections.push(memory);
+    }
+
+    if inputs.depth > 0 {
+        sections.push(SUBAGENT.trim().to_owned());
+    }
+    if let Some(agent) = inputs.agent_type {
+        sections.push(format!("# Role: {}\n\n{}", agent.name, agent.instructions));
     }
     sections.join("\n\n")
 }
@@ -184,7 +185,7 @@ const MAX_LISTED_MODELS: usize = 40;
 
 /// The configured models and what they are for, so subagents get a model
 /// that fits their task. `None` when there is nothing to choose from.
-fn models_section(config: &config::Config, current: &str) -> Option<String> {
+fn models_section(config: &config::Config) -> Option<String> {
     let mut specs: Vec<String> = config
         .providers
         .iter()
@@ -201,23 +202,20 @@ fn models_section(config: &config::Config, current: &str) -> Option<String> {
     let lines: Vec<String> = specs
         .iter()
         .take(MAX_LISTED_MODELS)
-        .map(|spec| {
-            let yours = if spec == current { " (yours)" } else { "" };
-            match &config.model_config(spec).description {
-                Some(description) => format!("- {spec}{yours}: {description}"),
-                None => format!("- {spec}{yours}"),
-            }
+        .map(|spec| match &config.model_config(spec).description {
+            Some(description) => format!("- {spec}: {description}"),
+            None => format!("- {spec}"),
         })
         .collect();
     Some(format!(
-        "# Available models\n\n`agent_spawn` takes a `model`; without one a subagent uses yours ({current}). \
+        "# Available models\n\n`agent_spawn` takes a `model`; without one a subagent uses yours. \
          Match the model to the task: a fast, cheap one for searches, lookups, summaries and mechanical \
          edits; the strongest one for design, hard debugging and reviews; one with vision for screenshots.\n\n{}",
         lines.join("\n")
     ))
 }
 
-/// The part that can change between turns.
+/// What the permission mode means for the agent.
 pub fn autonomy(mode: Mode, depth: u32) -> String {
     let body = match mode {
         Mode::Autopilot if depth == 0 => {
@@ -234,7 +232,47 @@ pub fn autonomy(mode: Mode, depth: u32) -> String {
     format!("# Permissions\n\n{body}")
 }
 
-fn environment(cwd: &Path, runtime: &Runtime, model: &str) -> String {
+/// What can change around an agent between its turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Surroundings {
+    date: String,
+    model: String,
+    branch: Option<String>,
+}
+
+impl Surroundings {
+    pub fn now(cwd: &Path, model: &str) -> Self {
+        Self {
+            date: chrono::Local::now().format("%Y-%m-%d").to_string(),
+            model: model.to_owned(),
+            branch: git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        }
+    }
+
+    /// What to tell an agent that knows `old`.
+    pub fn changes_since(&self, old: &Self) -> Option<String> {
+        let mut lines = Vec::new();
+        if self.date != old.date {
+            lines.push(format!("- Date: {}", self.date));
+        }
+        if self.model != old.model {
+            lines.push(format!("- Model: {}", self.model));
+        }
+        if self.branch != old.branch {
+            let name = |branch: &Option<String>| branch.clone().unwrap_or_else(|| "none".into());
+            lines.push(format!(
+                "- Git branch: {} (was {})",
+                name(&self.branch),
+                name(&old.branch)
+            ));
+        }
+        (!lines.is_empty())
+            .then(|| format!("# Changed since your last turn\n\n{}", lines.join("\n")))
+    }
+}
+
+/// Where the agent works, for its first message.
+pub fn environment(cwd: &Path, runtime: &Runtime, now: &Surroundings) -> String {
     let project_root = &runtime.project_root;
     let mut lines = vec![
         format!("- Working directory: {}", cwd.display()),
@@ -243,11 +281,11 @@ fn environment(cwd: &Path, runtime: &Runtime, model: &str) -> String {
             std::env::consts::OS,
             std::env::consts::ARCH
         ),
-        format!("- Date: {}", chrono::Local::now().format("%Y-%m-%d")),
-        format!("- Model: {model}"),
+        format!("- Date: {}", now.date),
+        format!("- Model: {}", now.model),
         format!("- malac home: {}", config::home_dir().display()),
     ];
-    if let Some(branch) = git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+    if let Some(branch) = &now.branch {
         lines.push(format!(
             "- Git repository: {} (branch {branch})",
             project_root.display()
@@ -306,8 +344,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let section = models_section(&config, "lora/smart").unwrap();
-        assert!(section.contains("- lora/smart (yours)\n"));
+        let section = models_section(&config).unwrap();
+        assert!(section.contains("- lora/smart\n"));
         assert!(section.contains("- lora/fast: fast and cheap"));
         assert!(section.contains("- other/vision: sees images"));
     }
@@ -343,6 +381,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(models_section(&config, "lora/smart").is_none());
+        assert!(models_section(&config).is_none());
     }
 }

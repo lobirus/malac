@@ -34,6 +34,9 @@ pub struct Request<'a> {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub thinking_budget: Option<u32>,
+    /// Names the conversation, for providers that route requests to where
+    /// its beginning is cached.
+    pub cache_key: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy)]

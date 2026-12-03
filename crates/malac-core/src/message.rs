@@ -14,6 +14,10 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub content: Vec<Block>,
+    /// Set on a response the user stopped: whether the part that was ready,
+    /// thinking included, stays in the model's context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +59,7 @@ impl Message {
         Self {
             role: Role::User,
             content,
+            stopped: None,
         }
     }
 
@@ -66,7 +71,27 @@ impl Message {
         Self {
             role: Role::Assistant,
             content,
+            stopped: None,
         }
+    }
+
+    /// An unfinished response in a form every provider can replay: its
+    /// thinking has no signature and is not sent back, so it becomes visible
+    /// notes, introduced by `notes`, that the next response can build on.
+    pub fn replayable(&self, notes: &str) -> Self {
+        let mut content: Vec<Block> = self
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Block::Thinking { text, .. } if text.trim().is_empty() => None,
+                Block::Thinking { text, .. } => Some(Block::text(format!("({notes})\n{text}"))),
+                other => Some(other.clone()),
+            })
+            .collect();
+        if content.is_empty() {
+            content.push(Block::text("(cut off before any output)"));
+        }
+        Self::assistant(content)
     }
 
     /// Concatenated text blocks, ignoring thinking and tool traffic.

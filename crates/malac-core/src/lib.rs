@@ -21,6 +21,7 @@ pub mod runtime;
 pub mod session;
 pub mod shared;
 pub mod tools;
+pub mod tree;
 pub mod update;
 pub mod voice;
 

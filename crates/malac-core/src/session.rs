@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::config;
 use crate::event::AgentId;
 use crate::message::{Message, Role, Usage};
+use crate::tree::{EntryId, Node, Tree};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
@@ -37,6 +39,16 @@ pub enum Record {
     },
     /// An approval the user was asked for, and their answer.
     Decision(DecisionRecord),
+    /// The conversation continues after this entry (a message or
+    /// compaction, counted from 0); what follows is another branch.
+    Head {
+        entry: Option<EntryId>,
+    },
+    /// Whether a response the user stopped stays in the context.
+    Stopped {
+        entry: EntryId,
+        keep: bool,
+    },
 }
 
 /// A tool call that waited for approval: what was asked, and the answer.
@@ -65,6 +77,8 @@ fn session_path(id: &str) -> Result<PathBuf> {
 
 pub struct SessionLog {
     file: File,
+    /// Entries written so far, by every branch.
+    entries: AtomicU32,
 }
 
 impl SessionLog {
@@ -76,37 +90,51 @@ impl SessionLog {
             .append(true)
             .open(&path)
             .with_context(|| format!("cannot create {}", path.display()))?;
-        let log = Self { file };
+        let log = Self {
+            file,
+            entries: AtomicU32::new(0),
+        };
         log.append(&Record::Meta(meta.clone()));
         Ok(log)
     }
 
-    pub fn reopen(id: &str) -> Result<Self> {
+    /// Continues a transcript that has `entries` entries.
+    pub fn reopen(id: &str, entries: u32) -> Result<Self> {
         let path = session_path(id)?;
         let file = OpenOptions::new()
             .append(true)
             .open(&path)
             .with_context(|| format!("no session {id}"))?;
-        Ok(Self { file })
+        Ok(Self {
+            file,
+            entries: AtomicU32::new(entries),
+        })
     }
 
-    /// Persistence failures must not stop the agent, so they are only logged.
-    pub fn append(&self, record: &Record) {
+    /// Writes a record and returns the number of entries before it, which
+    /// is a message's or compaction's own id. Persistence failures must not
+    /// stop the agent, so they are only logged.
+    pub fn append(&self, record: &Record) -> EntryId {
         let result = serde_json::to_string(record)
             .map_err(anyhow::Error::from)
             .and_then(|line| Ok(writeln!(&self.file, "{line}")?));
         if let Err(err) = result {
             tracing::warn!("failed to write session log: {err}");
         }
+        let entry = matches!(record, Record::Message { .. } | Record::Compaction { .. });
+        self.entries.fetch_add(entry.into(), Ordering::Relaxed)
     }
 }
 
 pub struct Transcript {
     pub meta: SessionMeta,
-    /// Messages since the last compaction, ready to continue from.
+    /// The conversation as the model gets it: the current branch since its
+    /// last compaction, ready to continue from.
     pub messages: Vec<Message>,
-    /// Every message ever recorded, for display.
-    pub history: Vec<Message>,
+    /// Every message of the current branch, with its entry, for display.
+    pub history: Vec<(EntryId, Message)>,
+    /// All branches.
+    pub tree: Tree,
     pub usage: Usage,
     /// The approvals asked for, in order.
     pub decisions: Vec<DecisionRecord>,
@@ -116,8 +144,7 @@ pub fn load(id: &str) -> Result<Transcript> {
     let path = session_path(id)?;
     let file = File::open(&path).with_context(|| format!("no session {id}"))?;
     let mut meta = None;
-    let mut messages = Vec::new();
-    let mut history = Vec::new();
+    let mut tree = Tree::default();
     let mut usage = Usage::default();
     let mut decisions = Vec::new();
     for line in BufReader::new(file).lines() {
@@ -128,21 +155,93 @@ pub fn load(id: &str) -> Result<Transcript> {
         match record {
             Record::Meta(m) => meta = Some(m),
             Record::Message { message } => {
-                history.push(message.clone());
-                messages.push(message);
+                tree.push(Node::Message(message));
             }
-            Record::Compaction { summary } => messages = vec![compaction_message(&summary)],
+            Record::Compaction { summary } => {
+                tree.push(Node::Compaction(summary));
+            }
+            Record::Head { entry } => tree.set_head(entry),
+            Record::Stopped { entry, keep } => {
+                if let Some(message) = tree.message_mut(entry) {
+                    message.stopped = Some(keep);
+                }
+            }
             Record::Usage { usage: u } => usage.add(&u),
             Record::Decision(decision) => decisions.push(decision),
+        }
+    }
+    let mut messages = Vec::new();
+    let mut history = Vec::new();
+    for (entry, node) in tree.current() {
+        match node {
+            Node::Message(message) => {
+                history.push((entry, message.clone()));
+                continue_with(&mut messages, message.clone());
+            }
+            Node::Compaction(summary) => messages = vec![compaction_message(summary)],
         }
     }
     Ok(Transcript {
         meta: meta.with_context(|| format!("session {id} has no metadata"))?,
         messages,
         history,
+        tree,
         usage,
         decisions,
     })
+}
+
+/// Adds a message to a conversation as the model gets it: user messages in a
+/// row become one, so roles alternate, and a stopped response becomes notes,
+/// or nothing when it was left out.
+pub fn continue_with(messages: &mut Vec<Message>, message: Message) {
+    let message = match message.stopped {
+        Some(true) => message.replayable("My notes before the user stopped me"),
+        Some(false) => return,
+        None => message,
+    };
+    match messages.last_mut() {
+        Some(last) if last.role == Role::User && message.role == Role::User => {
+            last.content.extend(message.content);
+        }
+        _ => messages.push(message),
+    }
+}
+
+/// Copies the branch that ends at `entry` into a new session, and returns
+/// its id.
+pub fn fork(id: &str, entry: Option<EntryId>) -> Result<AgentId> {
+    let source = load(id)?;
+    if !source.tree.can_continue_after(entry) {
+        bail!("the conversation cannot continue from there");
+    }
+    let meta = SessionMeta {
+        id: uuid::Uuid::now_v7().to_string(),
+        parent: None,
+        created: Utc::now(),
+        ..source.meta
+    };
+    let log = SessionLog::create(&meta)?;
+    let mut calls = std::collections::HashSet::new();
+    for (_, node) in source.tree.path(entry) {
+        log.append(&match node {
+            Node::Message(message) => {
+                calls.extend(message.tool_uses().map(|(id, _, _)| id.to_owned()));
+                Record::Message {
+                    message: message.clone(),
+                }
+            }
+            Node::Compaction(summary) => Record::Compaction {
+                summary: summary.clone(),
+            },
+        });
+    }
+    for decision in source.decisions {
+        if calls.contains(&decision.call_id) {
+            log.append(&Record::Decision(decision));
+        }
+    }
+    Ok(meta.id)
 }
 
 pub fn compaction_message(summary: &str) -> Message {

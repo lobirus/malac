@@ -443,6 +443,9 @@ pub struct ContextConfig {
     pub index_max_files: usize,
     /// Include `.malac/MALAC.md`, the project knowledge malac keeps.
     pub knowledge: bool,
+    /// Keep what was ready of a response the user stopped, thinking
+    /// included, in the model's context.
+    pub keep_stopped: bool,
 }
 
 impl Default for ContextConfig {
@@ -454,6 +457,7 @@ impl Default for ContextConfig {
             index: true,
             index_max_files: 5000,
             knowledge: true,
+            keep_stopped: true,
         }
     }
 }

@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::message::{Message, Usage};
+use crate::tree::EntryId;
 
 pub type AgentId = String;
 
@@ -48,6 +49,9 @@ pub enum Event {
     },
     AssistantMessage {
         message: Message,
+        /// Its place in the transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<EntryId>,
     },
     ToolStarted {
         call_id: String,
@@ -90,6 +94,9 @@ pub enum Event {
     Compacted {
         summary: String,
     },
+    /// The conversation continues from another point, or without a stopped
+    /// response: front ends load its history again.
+    HistoryChanged,
     Notice {
         level: Level,
         message: String,

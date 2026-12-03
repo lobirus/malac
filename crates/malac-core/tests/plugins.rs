@@ -347,8 +347,6 @@ async fn a_session_uses_plugin_commands_skills_scripts_and_hooks() {
     );
     let system = malac_core::prompt::build(&malac_core::prompt::PromptInputs {
         runtime: &runtime,
-        cwd: &project,
-        model: "mock/test",
         depth: 0,
         agent_type: None,
     });
@@ -381,11 +379,11 @@ async fn a_session_uses_plugin_commands_skills_scripts_and_hooks() {
     let requests = script.requests.lock().unwrap().clone();
     let (system, messages) = requests.last().unwrap();
     assert!(system.contains("Run `make check` before finishing."));
-    assert!(system.contains("# Context from plugins\n\nPrefer small diffs."));
     assert!(system.contains("- kit:greet: Greets with a script"));
     assert!(system.contains("# Project index"));
     assert!(system.contains("- README.md — Demo: A demo project."));
     let prompt = first_user_text(messages);
+    assert!(prompt.contains("# Context from plugins\n\nPrefer small diffs."));
     assert!(prompt.contains("/hello world"));
     assert!(prompt.contains("<command-expansion>\nSay hello to world."));
     assert!(prompt.contains("The user is in a hurry."));
