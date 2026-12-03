@@ -608,7 +608,9 @@ export class Transcript {
     );
   }
 
-  reset(agent: string | null, history: Message[], events: Envelope[], error?: string, decisions?: unknown): void {
+  reset(agent: string | null, history: Message[], events: Envelope[], error?: string, decisions?: unknown, entries?: number[]): void {
+    // The same conversation loaded again stays where the user scrolled to.
+    const top = agent === this.agent && !this.pinned ? this.scroller.scrollTop : null;
     this.agent = agent;
     this.cards.clear();
     this.approvals.clear();
@@ -620,7 +622,7 @@ export class Transcript {
     this.turn = null;
     setChildren(this.root);
     if (error) this.notice("error", `Could not load the saved transcript: ${error}`);
-    for (const message of history) this.message(message);
+    history.forEach((message, index) => this.message(message, entries?.[index]));
     // What the user answered, kept with the session: on the cards of the calls that asked.
     for (const [call, info] of decisionsByCall(decisions)) {
       const card = this.cards.get(call);
@@ -628,8 +630,9 @@ export class Transcript {
     }
     for (const env of events) this.apply(env);
     this.linkChildren(this.context.agents());
-    this.pinned = true;
-    this.follow(true);
+    if (top === null) this.pinned = true;
+    else this.scroller.scrollTop = top;
+    this.follow();
   }
 
   get isEmpty(): boolean {
@@ -670,7 +673,7 @@ export class Transcript {
         break;
       case "assistant_message":
         this.clearDraft();
-        this.assistantBlocks((env.message as Message).content, env.at);
+        this.assistantMessage(env.message as Message, env.entry as number | undefined, env.at);
         break;
       case "tool_started":
         this.cards.get(String(env.call_id))?.start(env.at);
@@ -722,9 +725,28 @@ export class Transcript {
     return node;
   }
 
-  private message(message: Message): void {
+  private message(message: Message, entry?: number): void {
     if (message.role === "user") this.userBlocks(message.content);
-    else this.assistantBlocks(message.content);
+    else this.assistantMessage(message, entry);
+  }
+
+  private assistantMessage(message: Message, entry?: number, at?: string): void {
+    this.assistantBlocks(message.content, at);
+    if (message.stopped !== undefined) this.stoppedLine(message.stopped, entry);
+  }
+
+  /** Where the user stopped a response, and whether it stays in the model's context. */
+  private stoppedLine(keep: boolean, entry?: number): void {
+    const toggle = () => this.context.post({ type: "keepStopped", agent: this.agent!, entry, keep: !keep });
+    this.append(
+      h(
+        "div",
+        { class: "event-line stopped" },
+        icon("stop", 14),
+        h("span", {}, keep ? "Stopped · what was ready stays in the context" : "Stopped · removed from the context"),
+        h("button", { class: "link", type: "button", onclick: toggle }, keep ? "Remove" : "Put back"),
+      ),
+    );
   }
 
   private userBlocks(blocks: Block[]): void {
@@ -902,7 +924,9 @@ export class Transcript {
     for (const card of this.cards.values()) card.abandon();
     const parts: (Node | string)[] = [];
     const status = String(env.status ?? "completed");
-    if (status !== "completed") parts.push(h("span", { class: `turn-status ${status}` }, STATUS_TEXT[status] ?? status));
+    // The line where a response was stopped already says so.
+    const said = this.root.lastElementChild?.classList.contains("stopped");
+    if (status !== "completed" && !said) parts.push(h("span", { class: `turn-status ${status}` }, STATUS_TEXT[status] ?? status));
     if (this.turn) {
       parts.push(h("span", {}, formatDuration(Date.parse(env.at) - this.turn.started)));
       const u = this.turn.usage;

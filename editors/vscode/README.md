@@ -7,29 +7,32 @@ Work with [malac](https://github.com/lobirus/malac) agents without leaving the e
 - **The editor title bar.** The pig button next to the editor tabs opens malac; Alt+click opens it in a new tab (`malac.editorTitleButton` hides it).
 - **The status bar**, on the right next to Claude Code's: the pig and "malac" when idle, the number of running agents and waiting approvals otherwise. Click it to open malac, or, while approvals wait (it turns amber), to answer them.
 
-The activity bar keeps malac's container (the pig) with the daemon's workspaces, jobs and sessions, and a usage view. Everything looks like the rest of VS Code in light, dark and high-contrast themes.
+The activity bar keeps malac's container (the pig) with the daemon's sessions, jobs and conversations, and a usage view. Everything looks like the rest of VS Code in light, dark and high-contrast themes.
 
 ## Chat
 
 - **Streaming transcript.** Answers stream in as Markdown; thinking folds away; every tool call is a card with its command, diff or output; subagents get a card that follows them live and opens their own transcript.
-- **Approvals inline.** A tool call that needs permission shows **Allow**, **Always** (for the rest of the session) and **Deny** on its card. Requests from subagents, and requests to enable a plugin that runs code, appear above the composer; **Show details** lists what the plugin would run (hooks, MCP servers, scripts) or the full input. Once answered, anywhere, the card keeps a quiet line with the answer and where it was given: "Allowed · Pixel 9", "Allowed for the session · this computer", "Denied · talk mode". Reopened sessions show it too.
+- **Approvals inline.** A tool call that needs permission shows **Allow**, **Always** (for the rest of the session) and **Deny** on its card. Requests from subagents, and requests to enable a plugin that runs code, appear above the composer; **Show details** lists what the plugin would run (hooks, MCP servers, scripts) or the full input. Once answered, anywhere, the card keeps a quiet line with the answer and where it was given: "Allowed · Pixel 9", "Allowed for the session · this computer", "Denied · talk mode". Reopened conversations show it too.
 - **Composer.** Enter sends, Shift+Enter starts a new line, ↑ recalls earlier prompts, Esc stops a running agent. The model picker sets the model of the agent (or of the next new agent), with the models under their provider's name and new providers listed as soon as they are configured, the mode button switches the tab between *Ask*, *Edits* and *Autopilot* (Shift+Tab cycles), and **Stop** cancels the turn.
+- **Stopped responses.** What was ready of a response you stop stays in the model's context. The line after it says so; **Remove** leaves it out and **Put back** returns it.
+- **Rewind and fork.** `/rewind` (or **malac: Rewind Conversation**) lists your prompts and goes back to before the one you pick, with its text in the composer to change and send again. `/fork` continues from a point in a new tab. `/tree` shows every branch of the conversation, to continue from any point.
+- **Default models.** A new agent gets its tab's model, else the one set for its workspace, else the session's, else the one you picked last. The model picker's **New agents in this workspace…** and **New agents in this session…** set them, as do `/model workspace provider/model` and `/model session provider/model` (`default` clears it, nothing shows it) and the context menu in the Sessions view.
 - **Current file.** A chip shows the active editor's file, `README.md`, or with a selection `README.md:12-30`. A saved file goes with the next message as an attachment; selected lines (or a file with unsaved changes) go inline with their path and line numbers. Click the chip to leave the file out; it stays off until you turn it on again.
-- **Slash commands.** Type `/` for a list: the chat's own `/model`, `/mode`, `/compact`, `/clear` and `/cost`, then `/context` and the tab's custom commands (from `.malac/commands`, `.claude/commands`, plugins and skills, as the daemon reports them). Custom commands go to the agent as typed and the daemon expands them.
+- **Slash commands.** Type `/` for a list: the chat's own `/model`, `/mode`, `/compact`, `/clear`, `/tree`, `/rewind`, `/fork` and `/cost`, then `/context` and the tab's custom commands (from `.malac/commands`, `.claude/commands`, plugins and skills, as the daemon reports them). Custom commands go to the agent as typed and the daemon expands them.
 - **Files malac sends you.** Ask for a screenshot or a file ("send me a screenshot of the settings page") and malac's `send_to_user` tool puts it in the chat: images inline, other files as a card with **Open** (a copy opens in VS Code) and **Save as…**, with the agent's caption above them. The extension fetches them from the daemon, so they work with a daemon on another machine too.
 - **Image viewer.** Click any image in the chat (screenshots in tool results, attached images, images malac sent) for a full-screen viewer: it fits the image, zooms around the pointer with the wheel or a trackpad pinch, pans by dragging, and double-click switches between fit and 100%. `+`, `-`, `0` (fit) and `1` (100%) work from the keyboard, the arrow keys pan, Esc closes. **Open in editor** opens a copy in VS Code's image preview; **Save as…** saves it.
 - **Dictation.** When the daemon has a transcription model, the composer has a microphone button (and **malac: Dictate**, ⌥⇧⌘D / Ctrl+Alt+Shift+D). Speak, then click it again or press Enter; the text goes in at the cursor for you to edit and send. Esc drops the recording. VS Code webviews may not use the microphone, so the extension records through `malac voice dictate` on this computer.
 - **Speech.** With speech on, malac reads approvals, questions and notable results aloud on this computer (through `malac voice play`), one sentence after another, and shows the sentence in the status bar. Of the devices with "speak on this device" on (`malac.speakOnThisDevice`), it plays on the one you used last.
 - **Talk mode.** With a Realtime model, the headset button in the chat header (or **malac: Talk**) opens a terminal running `malac voice talk` for the chat's tab and agent: you talk, the voice model hands the work to malac and tells you what it did.
 - **Files and images.** Type `@` to pick workspace files. Drop files from the Explorer (VS Code wants Shift held while dragging into a panel) or from Finder; they are attached by path. Drop or paste screenshots and images (PNG, JPEG, GIF, WebP); they go with the message as images. Other files without a path are saved by the extension and attached from there.
-- **Agents and tabs.** The header switches between the tab's agents (subagents are indented) and other tabs; **+** starts a new agent. When the daemon reports that a tab is one part of a larger repository, a hint offers to open a tab at the repository root.
+- **Agents and tabs.** The header switches between the tab's agents (subagents are indented) and other tabs, listed by session and workspace; **+** starts a new agent. When the daemon reports that a tab is one part of a larger repository, a hint offers to open a tab at the repository root.
 
 ## Views
 
-- **Workspaces**: workspaces → tabs → agents and their subagents, with status icons (running, awaiting approval, done, failed, saved). Click to open in the chat; context actions stop, close, start a new agent or close a tab. Other workspaces load when expanded. The view's badge counts waiting approvals.
+- **Sessions**: sessions → workspaces → tabs → agents and their subagents. A workspace is a folder with the session's tabs open on it. Agents and tabs have status icons (running, awaiting approval, done, failed, saved). Click to open in the chat; context actions stop, close, start a new agent or close a tab. Other sessions load when expanded. The view's badge counts waiting approvals.
 - **Jobs**: background processes agents started, with the elapsed time or exit status. Click for the log (refreshed while it runs); kill from the context menu.
-- **Sessions**: saved sessions by day, for this folder or all folders. Click to load one into a tab and continue it.
-- **Usage**: tokens and cost today, over the last seven days and per model, from the daemon's session transcripts (`GET /api/usage`).
+- **Conversations**: saved conversations by day, for this folder or all folders. Click to load one into a tab and continue it.
+- **Usage**: tokens and cost today, over the last seven days and per model, from the saved conversations (`GET /api/usage`).
 
 The status bar shows how many agents are running and approvals waiting, and warns when the daemon runs another malac version than the one installed. Click it to open malac.
 
@@ -48,6 +51,8 @@ When no visible chat shows a request's tab, a notification says which agent want
 | **malac: Ask About Selection** | Opens the side-bar chat with the selection as context. Also in the editor context menu. |
 | **malac: Add File to Context** (⌘⌥⇧K / Ctrl+Alt+Shift+K) | Attaches the active file, or the files selected in the Explorer, to the chat in use (an editor tab you are working in, else the side-bar chat). |
 | **malac: New Agent** | The next message starts a new agent in the chat's tab. |
+| **malac: Conversation Tree**, **Rewind Conversation**, **Fork Conversation** | As `/tree`, `/rewind` and `/fork` in the chat in use. |
+| **malac: Set Model of New Agents in Workspace**, **… in Session** | The default model where the chat is; **Automatic** clears it. |
 | **malac: New Tab for This Folder** | Opens a tab for the folder, the repository root, or another folder. |
 | **malac: Stop Agent** | Stops the chat's agent, or picks a running one. |
 | **malac: Open Full UI** | The whole web UI in an editor panel. |
@@ -64,7 +69,7 @@ On startup the extension connects to the daemon named in `~/.malac/daemon.json` 
 
 With a saved connection (or any daemon that is not on a loopback address) the extension sends files instead of paths: dropped files, `@` picks and the current file go as uploads (`attachments: [{path: <name>, data}]`, up to 20 MB each), which the daemon saves on its own machine. Folders cannot be sent that way. Selections still go inline. The folder offer and **Restart Daemon** apply only to this machine's daemon.
 
-When the workspace folder has no tab, the chat offers to open one. If the folder sits inside a larger git repository, it suggests the repository root instead, so agents can work on the full stack; the choice is remembered per workspace (`malac.folderTab` changes the default).
+When the workspace folder has no tab, the chat offers to open one. If the folder sits inside a larger git repository, it suggests the repository root instead, so agents can work on the full stack; the choice is remembered per VS Code workspace (`malac.folderTab` changes the default).
 
 ## Settings
 

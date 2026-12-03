@@ -10,7 +10,7 @@ import * as vscode from "vscode";
 import type { EditorSnapshot } from "../model/context";
 import { Emitter } from "../model/emitter";
 import { FileHit, rankFiles } from "../model/files";
-import type { ChatHost } from "./controller";
+import type { ChatHost, PickItem } from "./controller";
 import { chatHtml } from "./html";
 import type { ToWebview } from "./messages";
 
@@ -123,6 +123,25 @@ export class ChatEnvironment implements vscode.Disposable {
     return rankFiles(this.files.hits, query, 30, open);
   }
 
+  pick<T extends PickItem>(items: T[], { title, placeholder }: { title: string; placeholder: string }): Promise<T | undefined> {
+    return new Promise((resolve) => {
+      const quickPick = vscode.window.createQuickPick<T>();
+      quickPick.title = `malac: ${title}`;
+      quickPick.placeholder = placeholder;
+      quickPick.items = items;
+      quickPick.activeItems = items.filter((item) => item.active);
+      quickPick.onDidAccept(() => {
+        resolve(quickPick.selectedItems[0]);
+        quickPick.hide();
+      });
+      quickPick.onDidHide(() => {
+        resolve(undefined);
+        quickPick.dispose();
+      });
+      quickPick.show();
+    });
+  }
+
   openFile(file: string, line?: number): void {
     const uri = vscode.Uri.file(file);
     const selection = line ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
@@ -211,6 +230,10 @@ export abstract class SurfaceHost implements ChatHost {
 
   findFiles(query: string): Promise<FileHit[]> {
     return this.env.findFiles(query);
+  }
+
+  pick<T extends PickItem>(items: T[], text: { title: string; placeholder: string }): Promise<T | undefined> {
+    return this.env.pick(items, text);
   }
 
   openFile(file: string, line?: number): void {

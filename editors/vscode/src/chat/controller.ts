@@ -7,20 +7,30 @@ import type { DaemonClient } from "../connection/client";
 import { HttpError } from "../connection/client";
 import { describeApproval } from "../model/approval";
 import { attachmentInputs, FileAccess, isRemoteEndpoint } from "../model/attachments";
+import { Branch, BRANCH_TITLES, pointItems } from "../model/branches";
 import { ContextChip, chipFor, contextPayload, EditorSnapshot, withContext } from "../model/context";
 import { Disposable, Emitter } from "../model/emitter";
 import type { FileHit } from "../model/files";
-import { formatCost, formatTokens } from "../model/format";
+import { baseName, formatCost, formatTokens } from "../model/format";
 import { groupModels } from "../model/models";
-import { builtinAction, slashCommands } from "../model/slash";
+import { builtinAction, type ModelScope, slashCommands } from "../model/slash";
 import { AgentState, Change, DaemonStore, displayName } from "../model/store";
-import { type AttachmentReport, type DecisionRecord, type Envelope, type ImageInput, type Message, type Mode, totalTokens } from "../protocol";
+import { type AttachmentReport, type DecisionRecord, type Envelope, type ImageInput, type Message, type Mode, type Point, totalTokens } from "../protocol";
 import type { DictationManager } from "../voice/dictation";
 import type { AgentSummary, Banner, ChatState, FromWebview, MediaFile, ToWebview, VoiceOffer } from "./messages";
 import { RecordedFilter, replayEvents } from "./replay";
 
+export interface PickItem {
+  label: string;
+  description?: string;
+  /** Selected when the picker opens. */
+  active?: boolean;
+}
+
 export interface ChatHost {
   post(message: ToWebview): void;
+  /** Asks the user to pick an item; undefined when they cancel. */
+  pick<T extends PickItem>(items: T[], text: { title: string; placeholder: string }): Promise<T | undefined>;
   /** The active editor, for the context chip. */
   editor(): EditorSnapshot | null;
   findFiles(query: string): Promise<FileHit[]>;
@@ -65,6 +75,7 @@ export class ChatController implements Disposable {
   private tabId: string | null = null;
   /** The agent shown per tab; null is a new agent. */
   private agentByTab = new Map<string, string | null>();
+  /** The model the user picked for the next new agent. */
   private newModel: string | null = null;
   private contextEnabled: boolean;
   private externalBanners = new Map<string, Banner[]>();
@@ -138,6 +149,7 @@ export class ChatController implements Disposable {
   /** Shows a tab, and an agent in it (`null` for a new agent; omitted keeps the tab's last one). */
   selectTab(tab: string | null, agent?: string | null): void {
     this.tabId = tab;
+    this.newModel = null;
     if (tab && agent !== undefined) this.agentByTab.set(tab, agent);
     this.host.remember("chat.tab", tab);
     if (tab && this.store.current && this.store.tab(tab)?.workspace.id === this.store.current) {
@@ -204,6 +216,28 @@ export class ChatController implements Disposable {
     return this.client.send({ type: "cancel", agent });
   }
 
+  /**
+   * Lets the user pick a point of the conversation and continues from it, in
+   * a new tab when forking. A picked prompt goes into the composer, to be
+   * changed and sent again. False when the user cancels.
+   */
+  async branch(branch: Branch): Promise<boolean> {
+    const agent = this.currentAgent;
+    if (!agent) throw new Error("This tab has no conversation yet.");
+    const { points } = await this.client.get<{ points: Point[] }>(`/api/sessions/${encodeURIComponent(agent)}/tree`);
+    const items = pointItems(points, branch);
+    if (!items.length) throw new Error("There is nothing to go back to yet.");
+    const point = (await this.host.pick(items, BRANCH_TITLES[branch]))?.point;
+    if (!point) return false;
+    const reply = await this.client.request({ type: branch === "fork" ? "fork" : "rewind", agent, entry: point.after });
+    if (branch === "fork") {
+      this.selectTab(reply.tab as string, reply.agent as string);
+      this.loadTitles();
+    }
+    this.focus(point.kind === "prompt" ? point.text : undefined);
+    return true;
+  }
+
   private defaultAgent(tab: string): string | null {
     const view = this.store.tab(tab)?.tab;
     if (!view) return null;
@@ -260,6 +294,11 @@ export class ChatController implements Disposable {
       case "approve":
         this.client
           .request({ type: "approve", request_id: message.request, decision: message.decision })
+          .catch((error: Error) => this.toast("warning", error.message));
+        return;
+      case "keepStopped":
+        this.client
+          .request({ type: "keep_stopped", agent: message.agent, entry: message.entry, keep: message.keep })
           .catch((error: Error) => this.toast("warning", error.message));
         return;
       case "openFile":
@@ -341,6 +380,17 @@ export class ChatController implements Disposable {
     this.scheduleState();
   }
 
+  /** Sets (null clears) the model of new agents in the tab's workspace or session, then shows it. */
+  private async defaultModel(scope: ModelScope, model?: string | null): Promise<void> {
+    const entry = this.store.tab(this.currentTab);
+    if (!entry) throw new Error("Open a malac tab for this folder first.");
+    const workspace = entry.workspace.id;
+    const folder = scope === "workspace" ? entry.tab.cwd : undefined;
+    if (model !== undefined) await this.client.request({ type: "default_model", workspace, folder, model });
+    const set = this.store.scopeModel(workspace, folder);
+    this.toast("info", set ? `New agents in this ${scope} use ${set}` : `No model is set for new agents in this ${scope}`);
+  }
+
   private setMode(mode: Mode): void {
     const tab = this.currentTab;
     if (!tab) return;
@@ -386,6 +436,9 @@ export class ChatController implements Disposable {
         this.setModel(action.model);
         this.toast("info", agent ? `${agent.label} now uses ${action.model}` : `New agents use ${action.model}`);
         break;
+      case "defaultModel":
+        this.defaultModel(action.scope, action.model).catch((error: Error) => this.toast("warning", error.message));
+        break;
       case "mode":
         this.setMode(action.mode);
         break;
@@ -399,6 +452,9 @@ export class ChatController implements Disposable {
         break;
       case "clear":
         this.newAgent();
+        break;
+      case "branch":
+        this.branch(action.branch).catch((error: Error) => this.toast("warning", error.message));
         break;
       case "cost": {
         const usage = agent?.usage;
@@ -434,8 +490,8 @@ export class ChatController implements Disposable {
       if (agent) command.agent = agent;
       else {
         command.tab = tab;
-        const model = this.newModel ?? this.store.tab(tab)?.tab.options.model ?? null;
-        if (model) command.model = model;
+        // Without one the daemon picks the tab's, workspace's or session's.
+        if (this.newModel) command.model = this.newModel;
       }
       if (images.length) this.outgoing.push({ text: prompt, images });
       const reply = await this.client.request(command);
@@ -446,7 +502,6 @@ export class ChatController implements Disposable {
       const replyAgent = reply.agent as string | undefined;
       const replyTab = (reply.tab as string | undefined) ?? tab;
       if (replyAgent && replyAgent !== agent) {
-        this.newModel = null;
         this.selectTab(replyTab, replyAgent);
       }
     } catch (error) {
@@ -475,12 +530,7 @@ export class ChatController implements Disposable {
       this.outbox = [];
       // Another daemon may have other files under the same ids.
       this.shared.clear();
-      if (this.titles) {
-        void this.client
-          .get<{ sessions: { id: string; title: string }[] }>("/api/sessions?limit=200&subagents=true")
-          .then((data) => this.store.applyTitles(data.sessions ?? []))
-          .catch(() => undefined);
-      }
+      if (this.titles) this.loadTitles();
       // A tab remembered from before (a restored editor tab, say) may be gone.
       if (this.tabId && this.store.loaded && !this.store.tab(this.tabId)) this.tabId = null;
     }
@@ -491,7 +541,9 @@ export class ChatController implements Disposable {
     if (change.events) {
       for (const [agent, events] of change.events) {
         for (const env of events) if (env.type === "user_message") this.claimImages(env);
-        if (agent === this.shown && !this.loading && this.ready) this.queueEvents(events);
+        if (agent !== this.shown) continue;
+        if (events.some((env) => env.type === "history_changed")) this.reloadTranscript();
+        else if (!this.loading && this.ready) this.queueEvents(events);
       }
     }
     // A selection that went away (a closed agent, say) falls back to the tab's default.
@@ -511,6 +563,13 @@ export class ChatController implements Disposable {
     }
     if (change.snapshot || change.tabs || change.agents) this.syncTranscript();
     this.scheduleState();
+  }
+
+  private loadTitles(): void {
+    void this.client
+      .get<{ sessions: { id: string; title: string }[] }>("/api/sessions?limit=200&subagents=true")
+      .then((data) => this.store.applyTitles(data.sessions ?? []))
+      .catch(() => undefined);
   }
 
   private claimImages(env: Envelope): void {
@@ -545,7 +604,7 @@ export class ChatController implements Disposable {
     void this.loadTranscript(agent);
   }
 
-  /** Shows the transcript again (after a reconnect, say). */
+  /** Loads the shown transcript again. */
   reloadTranscript(): void {
     this.shown = undefined;
     this.syncTranscript();
@@ -562,11 +621,13 @@ export class ChatController implements Disposable {
     this.loading = true;
     const cutoff = this.store.received;
     let history: Message[] = [];
+    let entries: number[] | undefined;
     let decisions: DecisionRecord[] = [];
     let error: string | undefined;
     try {
-      const data = await this.client.get<{ history?: Message[]; decisions?: DecisionRecord[] }>(`/api/sessions/${encodeURIComponent(agent)}`);
+      const data = await this.client.get<{ history?: Message[]; entries?: number[]; decisions?: DecisionRecord[] }>(`/api/sessions/${encodeURIComponent(agent)}`);
       history = data.history ?? [];
+      entries = data.entries;
       decisions = Array.isArray(data.decisions) ? data.decisions : [];
     } catch (failure) {
       // A brand-new agent has no transcript file until its first message.
@@ -579,7 +640,7 @@ export class ChatController implements Disposable {
     const events = state ? replayEvents(state.events, cutoff, history) : [];
     this.loading = false;
     this.recorded = new RecordedFilter(history.slice(-4));
-    this.host.post({ type: "transcript", agent, history, events, error, decisions });
+    this.host.post({ type: "transcript", agent, history, events, error, decisions, entries });
   }
 
   private scheduleState(): void {
@@ -604,7 +665,8 @@ export class ChatController implements Disposable {
     const current = agentId ? store.agents.get(agentId) : undefined;
     const tabAgents = new Set(agents.map((a) => a.id));
     // The model the composer shows, listed even when the configuration no longer has it.
-    const inUse = current ? current.model : (this.newModel ?? entry?.tab.options.model ?? store.defaultModel);
+    const newModel = this.newModel ?? store.newAgentModel(this.currentTab);
+    const inUse = current ? current.model : newModel;
     const pending = [...store.pending.values()]
       .filter((r) => (entry && r.tab === entry.tab.id) || tabAgents.has(r.agent))
       .map((r) => ({ id: r.id, callId: r.call_id, agent: r.agent, agentLabel: r.agent_label, tool: r.tool, summary: r.summary, input: r.input, ...describeApproval(r.tool, r.summary, r.input) }));
@@ -612,7 +674,7 @@ export class ChatController implements Disposable {
       connection: { state: this.client.connection.state, detail: this.client.connection.detail },
       banners: this.banners(),
       tab: entry ? { id: entry.tab.id, name: entry.tab.name, cwd: entry.tab.cwd, mode: entry.tab.mode, workspace: entry.workspace.id } : null,
-      tabs: store.allTabs().map(({ tab, workspace }) => ({ id: tab.id, name: tab.name, cwd: tab.cwd, workspace: workspace.id, status: store.tabStatus(tab) })),
+      tabs: store.allTabs().map(({ tab, workspace }) => ({ id: tab.id, name: tab.name, cwd: tab.cwd, workspace: workspace.id, place: `${workspace.name} › ${baseName(tab.cwd)}`, status: store.tabStatus(tab) })),
       agents,
       agent: current
         ? {
@@ -626,7 +688,7 @@ export class ChatController implements Disposable {
       models: store.models,
       modelGroups: groupModels([...store.models, ...(inUse ? [inUse] : [])]),
       defaultModel: store.defaultModel,
-      newModel: this.newModel ?? entry?.tab.options.model ?? null,
+      newModel,
       pending,
       context: this.chip(),
       home: store.daemon?.user_home ?? null,

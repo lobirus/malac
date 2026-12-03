@@ -1,6 +1,6 @@
 // The malac extension: one daemon connection per window, shared by the chats
 // (a view in the right-hand panel, or in the activity bar on VS Code before
-// 1.106, plus editor tabs), the Workspaces/Jobs/Sessions trees, the Usage
+// 1.106, plus editor tabs), the Sessions/Jobs/Conversations trees, the Usage
 // view, the status bar and approval notifications. "Open full UI" still
 // frames the web UI.
 
@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import type { PickItem } from "./chat/controller";
 import { ChatEnvironment } from "./chat/environment";
 import { CHAT_PANEL_TYPE } from "./chat/panel";
 import { ChatSurfaces } from "./chat/surfaces";
@@ -17,6 +18,7 @@ import { Launcher, MissingBinaryError, parseVersion, runMalac } from "./connecti
 import { isRemoteEndpoint } from "./model/attachments";
 import { Change, DaemonStore } from "./model/store";
 import { chatViewId, supportsSecondarySidebar } from "./model/surfaces";
+import type { ModelScope } from "./model/slash";
 import type { NodeRef } from "./model/tree";
 import type { WorkspaceView } from "./protocol";
 import { ANSWER_COMMAND, ApprovalNotifier } from "./ui/approvals";
@@ -275,6 +277,14 @@ export function activate(context: vscode.ExtensionContext): void {
     target.controller.newAgent();
   });
 
+  for (const branch of ["tree", "rewind", "fork"] as const) {
+    register(`malac.${branch}`, async () => {
+      await whenOnline();
+      const target = surfaces.target();
+      if (await target.controller.branch(branch)) await target.reveal();
+    });
+  }
+
   register("malac.newTabForFolder", async () => {
     client.ensureStarted();
     await whenOnline();
@@ -435,6 +445,25 @@ export function activate(context: vscode.ExtensionContext): void {
     const tab = view.active_tab ?? view.tabs[0]?.id;
     if (tab) chat.selectTab(tab);
   });
+  /** Sets the model of new agents in a tree node's workspace or session, else the chat's. */
+  const pickDefaultModel = async (scope: ModelScope, arg: unknown) => {
+    await whenOnline();
+    const tab = store.tab(surfaces.target().controller.currentTab);
+    const ref = refOf(arg);
+    const workspace = ref.workspace ?? tab?.workspace.id;
+    if (!workspace) throw new Error("Open a malac tab first.");
+    const folder = scope === "workspace" ? (ref.cwd ?? tab?.tab.cwd) : undefined;
+    const current = store.scopeModel(workspace, folder);
+    const models = [...new Set([...store.models, ...(current ? [current] : [])])].map((model) => ({ label: model, model }));
+    const automatic = { label: "Automatic", description: folder ? "the session's, else the one you picked last" : "the one you picked last", model: null };
+    const picked = await env.pick<PickItem & { model: string | null }>(
+      [automatic, ...models].map((item) => ({ ...item, active: item.model === current })),
+      { title: `Model of new agents in this ${scope}`, placeholder: "Agents that already exist keep theirs" },
+    );
+    if (picked) await client.request({ type: "default_model", workspace, folder, model: picked.model });
+  };
+  register("malac.workspaceModel", (arg: unknown) => pickDefaultModel("workspace", arg));
+  register("malac.sessionModel", (arg: unknown) => pickDefaultModel("session", arg));
   register("malac.job.log", async (arg: unknown) => {
     const ref = refOf(arg);
     const job = ref.job ? store.jobs.get(ref.job) : undefined;

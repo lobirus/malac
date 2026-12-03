@@ -11,7 +11,8 @@
 // and "@" search use), HARNESS_FALLBACK_WS=1 (use the built-in WebSocket
 // client instead of the runtime's), HARNESS_CONNECTION (a saved connection in
 // connections.json, which makes the daemon count as remote), HARNESS_VOICE_BIN
-// (a malac with the voice commands, or a stand-in, for the microphone button).
+// (a malac with the voice commands, or a stand-in, for the microphone button),
+// HARNESS_PICK (text of the item to pick in pickers; default: the one selected).
 
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
@@ -95,6 +96,10 @@ const host: ChatHost = {
   async findFiles(query) {
     files ??= walk(CWD).map((p) => ({ path: p, relative: path.relative(CWD, p) }));
     return rankFiles(files, query, 30);
+  },
+  async pick(items, { title }) {
+    console.log(`[host] ${title}\n${items.map((item) => `  ${item.label}${item.description ? ` (${item.description})` : ""}`).join("\n")}`);
+    return items.find((item) => process.env.HARNESS_PICK && item.label.includes(process.env.HARNESS_PICK)) ?? items.find((item) => item.active);
   },
   openFile(file, line) {
     console.log(`[host] open ${file}${line ? `:${line}` : ""}`);
@@ -425,9 +430,9 @@ async function treesPage(theme: string): Promise<string> {
   const status = statusSummary(store, client.connection, version);
   const body = [
     `<div class="statusbar">${escape(status.text.replace(/\$\(([^)]+)\)/g, "[$1]"))} <span class="desc">${escape(status.tooltip.join(" · "))}</span></div>`,
-    treeHtml("Workspaces", workspaceTree(store, { chatTab: chat.currentTab, chatAgent: chat.currentAgent }), theme),
+    treeHtml("Sessions", workspaceTree(store, { chatTab: chat.currentTab, chatAgent: chat.currentAgent }), theme),
     treeHtml("Jobs", jobNodes(store.jobs.values()), theme),
-    treeHtml("Sessions", sessionNodes(sessions, new Date(), live), theme),
+    treeHtml("Conversations", sessionNodes(sessions, new Date(), live), theme),
   ].join("");
   return `<!doctype html><html><head><meta charset="utf-8"><style>${themeCss(theme)}
 body{margin:0;font:13px var(--vscode-font-family);color:var(--vscode-foreground);width:340px}

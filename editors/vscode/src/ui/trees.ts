@@ -1,5 +1,5 @@
-// TreeDataProviders for Workspaces, Jobs and Sessions. They render the plain
-// nodes from model/tree.ts; all the shaping happens there.
+// TreeDataProviders for Sessions, Jobs and Conversations. They render the
+// plain nodes from model/tree.ts; all the shaping happens there.
 
 import * as vscode from "vscode";
 import type { DaemonClient } from "../connection/client";

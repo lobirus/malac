@@ -150,10 +150,18 @@ export class DaemonStore {
         this.current = view.id;
         return { tabs: true, workspaces: true };
       }
-      case "workspace_created":
+      case "workspace_created": {
+        // Its tabs are all still to come, as `tab_created`.
+        const summary = message.workspace as WorkspaceSummary;
+        const { id, name, active_tab, created, updated } = summary;
+        this.workspaces.set(id, summary);
+        this.views.set(id, { id, name, active_tab, created, updated, tabs: [] });
+        this.current ??= id;
+        return { workspaces: true, tabs: true };
+      }
       case "workspace_updated": {
         const summary = message.workspace as WorkspaceSummary;
-        this.workspaces.set(summary.id, { ...this.workspaces.get(summary.id), ...summary });
+        this.workspaces.set(summary.id, summary);
         const view = this.views.get(summary.id);
         if (view) Object.assign(view, { name: summary.name, active_tab: summary.active_tab, updated: summary.updated });
         return { workspaces: true, tabs: true };
@@ -268,6 +276,7 @@ export class DaemonStore {
     const running = view.tabs.flatMap((t) => t.snapshots).filter((a) => a.status === "running").length;
     const summary = this.workspaces.get(view.id);
     this.workspaces.set(view.id, {
+      ...summary,
       id: view.id,
       name: view.name,
       tabs: view.tabs.length,
@@ -424,6 +433,10 @@ export class DaemonStore {
         agent.status = env.status as AgentStatus;
         agent.report = String(env.report ?? "");
         break;
+      case "history_changed":
+        agent.events = [];
+        agent.contextTokens = 0;
+        break;
     }
     agent.activity = nextActivity(agent, env);
   }
@@ -437,6 +450,20 @@ export class DaemonStore {
       if (tab) return { tab, workspace };
     }
     return null;
+  }
+
+  /** The model set for new agents in a workspace's folder, or in the whole workspace without one. */
+  scopeModel(workspace: string, folder?: string): string | null {
+    const summary = this.workspaces.get(workspace);
+    return (folder ? summary?.folders?.find((f) => f.path === folder) : summary)?.model ?? null;
+  }
+
+  /** The model a new agent in a tab gets unless the user picks one. */
+  newAgentModel(tabId: string | null): string | null {
+    const entry = this.tab(tabId);
+    if (!entry) return this.defaultModel;
+    const { tab, workspace } = entry;
+    return tab.options.model ?? this.scopeModel(workspace.id, tab.cwd) ?? this.scopeModel(workspace.id) ?? this.defaultModel;
   }
 
   /** Every tab known, the connection's workspace first. */

@@ -1,7 +1,7 @@
 {
   "name": "malac",
   "displayName": "malac",
-  "description": "Multi-Agent Loop for Autonomous Coding: chat with malac agents, approve their tool calls and follow workspaces, jobs and sessions from VS Code",
+  "description": "Multi-Agent Loop for Autonomous Coding: chat with malac agents, approve their tool calls and follow sessions, jobs and conversations from VS Code",
   "version": "1.2.5",
   "publisher": "lobirus",
   "license": "MIT",
@@ -68,7 +68,7 @@
         },
         {
           "id": "malac.workspaces",
-          "name": "Workspaces",
+          "name": "Sessions",
           "icon": "media/malac.svg",
           "contextualTitle": "malac",
           "visibility": "collapsed"
@@ -82,7 +82,7 @@
         },
         {
           "id": "malac.sessions",
-          "name": "Sessions",
+          "name": "Conversations",
           "icon": "media/malac.svg",
           "contextualTitle": "malac",
           "visibility": "collapsed"
@@ -167,6 +167,36 @@
         "title": "Stop Agent",
         "category": "malac",
         "icon": "$(debug-stop)"
+      },
+      {
+        "command": "malac.tree",
+        "title": "Conversation Tree",
+        "category": "malac",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "malac.rewind",
+        "title": "Rewind Conversation",
+        "category": "malac",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "malac.fork",
+        "title": "Fork Conversation",
+        "category": "malac",
+        "icon": "$(repo-forked)"
+      },
+      {
+        "command": "malac.workspaceModel",
+        "title": "Set Model of New Agents in Workspace",
+        "category": "malac",
+        "icon": "$(chip)"
+      },
+      {
+        "command": "malac.sessionModel",
+        "title": "Set Model of New Agents in Session",
+        "category": "malac",
+        "icon": "$(chip)"
       },
       {
         "command": "malac.openFullUi",
@@ -260,7 +290,7 @@
       },
       {
         "command": "malac.workspace.open",
-        "title": "Open Workspace",
+        "title": "Open Session",
         "category": "malac",
         "icon": "$(folder-opened)"
       },
@@ -284,19 +314,19 @@
       },
       {
         "command": "malac.sessions.showAll",
-        "title": "Show Sessions from All Folders",
+        "title": "Show Conversations from All Folders",
         "category": "malac",
         "icon": "$(list-flat)"
       },
       {
         "command": "malac.sessions.showFolder",
-        "title": "Show Sessions from This Folder",
+        "title": "Show Conversations from This Folder",
         "category": "malac",
         "icon": "$(filter)"
       },
       {
         "command": "malac.sessions.refresh",
-        "title": "Refresh Sessions",
+        "title": "Refresh Conversations",
         "category": "malac",
         "icon": "$(refresh)"
       },
@@ -538,6 +568,16 @@
           "group": "1_open@1"
         },
         {
+          "command": "malac.sessionModel",
+          "when": "view == malac.workspaces && viewItem =~ /^workspace/",
+          "group": "2_model@1"
+        },
+        {
+          "command": "malac.workspaceModel",
+          "when": "view == malac.workspaces && viewItem == folder",
+          "group": "2_model@1"
+        },
+        {
           "command": "malac.job.kill",
           "when": "view == malac.jobs && viewItem == job.running",
           "group": "inline@1"
@@ -650,7 +690,7 @@
         "malac.home": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The malac home directory (`daemon.json`, sessions). Empty means `$MALAC_HOME`, else `~/.malac`."
+          "markdownDescription": "The malac home directory (`daemon.json`, conversations). Empty means `$MALAC_HOME`, else `~/.malac`."
         },
         "malac.startDaemonOnStartup": {
           "type": "boolean",

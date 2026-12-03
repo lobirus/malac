@@ -41,21 +41,22 @@ function storeWith(): DaemonStore {
   return store;
 }
 
-test("workspaces list the connection's first, then tabs and their agents", () => {
-  const store = storeWith();
+test("sessions list the connection's first, then their workspaces, tabs and agents", () => {
+  const store = new DaemonStore();
+  store.apply(snapshot([tab("api", [agent("a1"), agent("a2")]), tab("web", []), tab("api 2", [], { cwd: "/src/api", mode: "edits" })]));
   const roots = workspaceTree(store);
   assert.deepEqual(roots.map((n) => [n.label, n.description, n.contextValue]), [
-    ["default", "current · 2 tabs", "workspace.current"],
+    ["default", "current · 3 tabs", "workspace.current"],
     ["other", "2 tabs · 1 running", "workspace"],
   ]);
   assert.equal(roots[0].collapsed, false);
-  assert.equal(roots[1].children, undefined, "another workspace's tabs load when it is expanded");
+  assert.equal(roots[1].children, undefined, "another session's tabs load when it is expanded");
   const [api, web] = roots[0].children!;
-  assert.equal(api.label, "api");
-  assert.equal(api.description, "~/api", "paths under the home show as ~/…");
-  assert.deepEqual(api.command, { id: "malac.tab.open", args: [{ tab: "api", workspace: "w1" }] });
-  assert.equal(api.children!.length, 4);
-  assert.equal(web.children![0].kind, "info", "an empty tab says so");
+  assert.deepEqual([api.label, api.description, api.contextValue, api.ref], ["api", "~/api", "folder", { workspace: "w1", cwd: "/src/api" }]);
+  assert.deepEqual(api.children!.map((n) => [n.label, n.description]), [["api", undefined], ["api 2", "edits"]], "tabs on one folder are in one workspace");
+  assert.deepEqual(api.children![0].command, { id: "malac.tab.open", args: [{ tab: "api", workspace: "w1" }] });
+  assert.equal(api.children![0].children!.length, 2);
+  assert.equal(web.children![0].children![0].kind, "info", "an empty tab says so");
 });
 
 test("agents show running, awaiting approval, done and failed", () => {
@@ -68,7 +69,7 @@ test("agents show running, awaiting approval, done and failed", () => {
   store.apply(event("a3", "turn_finished", { status: "completed", text: "done" }));
   store.apply(event("a4", "user_message", { text: "break" }));
   store.apply(event("a4", "turn_finished", { status: "failed", text: "error" }));
-  const agents = workspaceTree(store)[0].children![0].children!;
+  const agents = workspaceTree(store)[0].children![0].children![0].children!;
   assert.deepEqual(agents.map((n) => [n.label, n.icon, n.contextValue]), [
     ["fix the tests", STATUS_ICONS.running, "agent.running"],
     ["deploy", STATUS_ICONS.waiting, "agent.running"],
@@ -79,10 +80,10 @@ test("agents show running, awaiting approval, done and failed", () => {
   assert.equal(agents[1].description, "waiting for approval: bash · fast");
   assert.equal(agents[2].description, "Done · fast");
   assert.deepEqual(STATUS_ICONS.running, { id: "sync~spin", color: "charts.green" });
-  const tabNode = workspaceTree(store)[0].children![0];
+  const tabNode = workspaceTree(store)[0].children![0].children![0];
   assert.deepEqual(tabNode.icon, STATUS_ICONS.waiting, "a tab with an approval waiting shows it");
   store.apply(event("a2", "permission_resolved", { request_id: "r1", allowed: true }));
-  assert.deepEqual(workspaceTree(store)[0].children![0].icon, STATUS_ICONS.running);
+  assert.deepEqual(workspaceTree(store)[0].children![0].children![0].icon, STATUS_ICONS.running);
 });
 
 test("subagents nest under their parent", () => {
@@ -90,7 +91,7 @@ test("subagents nest under their parent", () => {
   store.apply(event("a1", "user_message", { text: "plan" }));
   store.apply(event("s1", "agent_started", { label: "tests", parent: "a1", model: "lora/fast", cwd: "/src/api" }));
   store.apply(event("s1", "user_message", { text: "run the tests" }));
-  const parent = workspaceTree(store)[0].children![0].children![0];
+  const parent = workspaceTree(store)[0].children![0].children![0].children![0];
   assert.equal(parent.children?.length, 1);
   const child = parent.children![0];
   assert.equal(child.label, "tests", "subagents go by their label");
@@ -98,7 +99,7 @@ test("subagents nest under their parent", () => {
   assert.deepEqual(child.command, { id: "malac.agent.open", args: [{ agent: "s1", tab: "api" }] });
 });
 
-test("saved sessions in a tab are marked as saved", () => {
+test("saved conversations in a tab are marked as saved", () => {
   const store = new DaemonStore();
   store.apply(snapshot([tab("api", [agent("old", { live: false, title: "earlier work" })])]));
   const node = agentNode(store, store.agents.get("old")!);
@@ -130,7 +131,7 @@ test("jobs: running first, with a kill action, then by start time", () => {
   assert.equal(jobNodes([])[0].kind, "info");
 });
 
-test("sessions group by day, newest first", () => {
+test("conversations group by day, newest first", () => {
   const now = new Date(2026, 9, 26, 12, 0);
   const at = (days: number, hour = 10) => new Date(2026, 9, 26 - days, hour).toISOString();
   const session = (id: string, updated: string, title = ""): SessionSummary => ({ id, label: "main", parent: null, cwd: "/src/api", model: "lora/fast", created: updated, title, updated });
@@ -144,8 +145,8 @@ test("sessions group by day, newest first", () => {
   const today = nodes[0].children![0];
   assert.equal(today.label, "today's work");
   assert.equal(today.description, "2 h ago · api");
-  assert.equal(today.icon?.id, "comment-discussion", "sessions open in a tab look different");
-  assert.equal(nodes[1].children![0].label, "main", "untitled sessions fall back to the label");
+  assert.equal(today.icon?.id, "comment-discussion", "conversations open in a tab look different");
+  assert.equal(nodes[1].children![0].label, "main", "untitled conversations fall back to the label");
   assert.equal(dayGroup(at(0, 0), now), "Today");
   assert.equal(sessionNodes([], now)[0].kind, "info");
 });

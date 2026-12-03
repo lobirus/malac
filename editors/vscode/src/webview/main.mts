@@ -137,16 +137,19 @@ function agentMenu(): MenuItem[] {
     });
   }
   const others = state.tabs.filter((t) => t.id !== state!.tab?.id);
-  others.forEach((tab, index) => {
-    items.push({
-      label: tab.name,
-      detail: tildePath(tab.cwd, state!.home),
-      icon: "folder",
-      heading: index === 0 ? "Other tabs" : undefined,
-      separator: index === 0,
-      onPick: () => post({ type: "selectTab", tab: tab.id }),
-    });
-  });
+  for (const place of new Set(others.map((t) => t.place))) {
+    others
+      .filter((t) => t.place === place)
+      .forEach((tab, index) => {
+        items.push({
+          label: tab.name,
+          detail: tildePath(tab.cwd, state!.home),
+          heading: index === 0 ? place : undefined,
+          separator: index === 0,
+          onPick: () => post({ type: "selectTab", tab: tab.id }),
+        });
+      });
+  }
   items.push({ label: "New tab for this folder…", icon: "plus", separator: true, onPick: () => post({ type: "command", command: "malac.newTabForFolder" }) });
   return items;
 }
@@ -297,7 +300,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       render();
       break;
     case "transcript":
-      transcript.reset(message.agent, message.history, message.events, message.error, message.decisions);
+      transcript.reset(message.agent, message.history, message.events, message.error, message.decisions, message.entries);
       transcriptReady = true;
       if (state) {
         refreshAgents(state.agents);

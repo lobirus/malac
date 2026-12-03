@@ -34,7 +34,7 @@ function row(label: string, bucket: UsageBucket, max: number): UsageRow {
       `output ${formatTokens(bucket.output_tokens)}`,
       `cache read ${formatTokens(bucket.cache_read_tokens)}`,
       `cache write ${formatTokens(bucket.cache_write_tokens)}`,
-      plural(bucket.sessions ?? 0, "session"),
+      plural(bucket.sessions ?? 0, "conversation"),
     ].join(", "),
   };
 }
@@ -137,7 +137,7 @@ export function usageHtml(model: UsageModel | null, { nonce, message }: { nonce:
       `<h2>Last 7 days</h2><div class="days" role="img" aria-label="Tokens per day over the last seven days">${days}</div>`,
       `<h2>By model, last 7 days</h2>`,
       model.models.length ? model.models.map((r) => bar(r, model.hasCost, sizes)).join("") : `<p class="empty">No usage recorded yet.</p>`,
-      `<p class="note">From the session transcripts. A session counts on the day it was last active.</p>`,
+      `<p class="note">From the saved conversations. A conversation counts on the day it was last active.</p>`,
     ].join("\n");
   }
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style nonce="${nonce}">${USAGE_CSS}\n${sizes.css()}</style></head><body>${body}</body></html>`;

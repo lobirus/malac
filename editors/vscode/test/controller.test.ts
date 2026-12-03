@@ -8,11 +8,11 @@ import { Emitter } from "../src/model/emitter";
 import { DaemonStore } from "../src/model/store";
 import type { Dictation, DictationResult } from "../src/voice/cli";
 import { DictationManager } from "../src/voice/dictation";
-import type { DecisionRecord, ProjectSummary, ServerMessage } from "../src/protocol";
+import type { DecisionRecord, Point, ProjectSummary, ServerMessage } from "../src/protocol";
 
 const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0 };
 
-function setup({ project, address, files, voice, decisions }: { project?: ProjectSummary; address?: { url: string; token: string; source: string }; files?: FileAccess; voice?: ChatVoice; decisions?: DecisionRecord[] } = {}) {
+function setup({ project, address, files, voice, decisions, points = [] }: { project?: ProjectSummary; address?: { url: string; token: string; source: string }; files?: FileAccess; voice?: ChatVoice; decisions?: DecisionRecord[]; points?: Point[] } = {}) {
   const store = new DaemonStore();
   const sent: Record<string, unknown>[] = [];
   const replies: ((command: Record<string, unknown>) => ServerMessage)[] = [];
@@ -32,6 +32,7 @@ function setup({ project, address, files, voice, decisions }: { project?: Projec
       return reply ? reply(command) : { type: "ack" };
     },
     async get(path: string) {
+      if (path.endsWith("/tree")) return { points };
       if (path.startsWith("/api/sessions/")) return { history: [{ role: "user", content: [{ type: "text", text: "earlier" }] }], ...(decisions ? { decisions } : {}) };
       return { sessions: [] };
     },
@@ -48,6 +49,7 @@ function setup({ project, address, files, voice, decisions }: { project?: Projec
   let editor: ReturnType<ChatHost["editor"]> = null;
   const host: ChatHost = {
     post: (m) => posted.push(m),
+    pick: async (items) => items.find((item) => item.active),
     editor: () => editor,
     findFiles: async () => [],
     openFile: () => {},
@@ -132,12 +134,39 @@ test("a new agent's prompt carries the tab, its model and the editor context", a
   const prompt = sent.find((c) => c.type === "prompt")!;
   assert.equal(prompt.tab, "t1");
   assert.equal(prompt.agent, undefined);
-  assert.equal(prompt.model, "lora/smart", "the tab's model");
+  assert.equal(prompt.model, undefined, "the daemon picks the model");
   assert.equal(prompt.text, "explain\n\nsrc/cart.ts, lines 7-9:\n\n```typescript\nexport function total() {\n  return 0;\n}\n```");
   assert.deepEqual(prompt.attachments, [{ path: "/src/app/README.md" }]);
   assert.deepEqual(prompt.images, [{ media_type: "image/png", data: "AAAA", name: "Pasted image.png" }]);
   assert.ok(posted.some((m) => m.type === "sent" && m.ok));
   assert.equal(chat.currentAgent, "a2", "the chat follows the new agent");
+});
+
+test("a new agent shows the model it will get; only one the user picked is sent", async () => {
+  const { chat, store, sent, posted, replies } = setup();
+  chat.receive({ type: "ready" });
+  chat.newAgent();
+  const shown = async () => {
+    await tick();
+    return lastState(posted).newModel;
+  };
+  const summary = { id: "w1", name: "default", tabs: 1, active_tab: "t1", running: 0, created: "", updated: "" };
+  const folder = { path: "/src/app", name: "app", tabs: 1, active_tab: "t1" };
+  assert.equal(await shown(), "lora/smart", "the tab's");
+  store.tab("t1")!.tab.options = {};
+  store.apply({ type: "workspace_updated", workspace: { ...summary, model: "m/session", folders: [{ ...folder, model: "m/folder" }] } });
+  assert.equal(await shown(), "m/folder");
+  store.apply({ type: "workspace_updated", workspace: { ...summary, model: "m/session", folders: [folder] } });
+  assert.equal(await shown(), "m/session");
+  store.apply({ type: "workspace_updated", workspace: summary });
+  assert.equal(await shown(), "lora/fast", "the default, once the session's is cleared");
+  chat.receive({ type: "setModel", model: "lora/picked" });
+  replies.push(() => ({ type: "ack", agent: "a2", tab: "t1" }));
+  chat.receive({ type: "submit", text: "go", attachments: [], images: [] });
+  await tick();
+  assert.equal(sent.find((c) => c.type === "prompt")!.model, "lora/picked");
+  chat.newAgent();
+  assert.equal(await shown(), "lora/fast", "a pick is for one agent");
 });
 
 test("a follow-up goes to the agent; a turned-off chip adds nothing", async () => {
@@ -434,4 +463,107 @@ test("the model menu groups by provider and follows models broadcasts", async ()
   store.apply({ type: "models", models: ["openrouter/x"], default_model: "openrouter/x" });
   await tick();
   assert.deepEqual(last().modelGroups.map((g) => [g.provider, g.models.map((m) => m.spec)]), [["openrouter", ["openrouter/x"]], ["lora", ["lora/fast"]]]);
+});
+
+test("a changed history loads the conversation again, without the events before it", async () => {
+  const { chat, store, posted } = setup();
+  chat.receive({ type: "ready" });
+  await tick();
+  store.apply({ type: "event", tab: "t1", envelope: { agent: "a1", seq: 1, at: "", type: "text_delta", text: "gone" } });
+  store.apply({ type: "event", tab: "t1", envelope: { agent: "a1", seq: 2, at: "", type: "history_changed" } });
+  await tick();
+  const transcripts = posted.filter((m) => m.type === "transcript");
+  assert.equal(transcripts.length, 2);
+  assert.deepEqual(transcripts[1].events, []);
+  store.apply({ type: "event", tab: "t1", envelope: { agent: "other", seq: 3, at: "", type: "history_changed" } });
+  await tick();
+  assert.equal(posted.filter((m) => m.type === "transcript").length, 2, "another agent's history is not shown");
+});
+
+test("a stopped response can be left out of the context and put back", async () => {
+  const { chat, sent } = setup();
+  chat.receive({ type: "ready" });
+  chat.receive({ type: "keepStopped", agent: "a1", entry: 3, keep: false });
+  assert.deepEqual(sent.at(-1), { type: "keep_stopped", agent: "a1", entry: 3, keep: false });
+});
+
+const POINTS: Point[] = [
+  { entry: 0, kind: "prompt", text: "first", after: null, parent: null, current: true },
+  { entry: 1, kind: "answer", text: "done", after: 1, parent: 0, current: true },
+  { entry: 2, kind: "prompt", text: "second", after: 1, parent: 1, current: true },
+];
+
+test("/rewind continues before the picked prompt and puts it into the composer", async () => {
+  const { chat, sent, posted } = setup({ points: POINTS });
+  chat.receive({ type: "ready" });
+  chat.receive({ type: "submit", text: "/rewind", attachments: [], images: [] });
+  await tick();
+  assert.deepEqual(sent.find((c) => c.type === "rewind"), { type: "rewind", agent: "a1", entry: 1 });
+  assert.deepEqual(posted.filter((m) => m.type === "sent" || m.type === "focus"), [
+    { type: "sent", ok: true },
+    { type: "focus", text: "second" },
+  ]);
+});
+
+test("/fork shows the copy in its new tab, with the prompt in the composer", async () => {
+  const { chat, store, sent, posted, replies } = setup({ points: POINTS });
+  chat.receive({ type: "ready" });
+  const snapshots = [{ id: "a2", label: "main", parent: null, depth: 0, cwd: "/src/app", created: "", model: "lora/fast", status: "idle", activity: "", usage, report: null, live: true }];
+  replies.push(() => {
+    store.apply({ type: "tab_created", workspace: "w1", index: 1, tab: { id: "t2", name: "app 2", cwd: "/src/app", agents: ["a2"], active_agent: "a2", mode: "ask", options: {}, loaded: true, snapshots } });
+    return { type: "ack", agent: "a2", tab: "t2" };
+  });
+  assert.equal(await chat.branch("fork"), true);
+  assert.deepEqual(sent.find((c) => c.type === "fork"), { type: "fork", agent: "a1", entry: 1 });
+  assert.deepEqual([chat.currentTab, chat.currentAgent], ["t2", "a2"]);
+  assert.ok(posted.some((m) => m.type === "focus" && m.text === "second"));
+});
+
+test("there is nothing to rewind in a new conversation", async () => {
+  const { chat, sent, posted } = setup();
+  chat.receive({ type: "ready" });
+  chat.receive({ type: "submit", text: "/tree", attachments: [], images: [] });
+  await tick();
+  assert.ok(posted.some((m) => m.type === "toast" && m.message === "There is nothing to go back to yet."));
+  assert.equal(sent.find((c) => c.type === "rewind"), undefined);
+});
+
+test("/model workspace and /model session set, show and clear the model of new agents", async () => {
+  const { chat, store, sent, posted, replies } = setup();
+  chat.receive({ type: "ready" });
+  const run = async (text: string) => {
+    chat.receive({ type: "submit", text, attachments: [], images: [] });
+    await tick();
+    const toast = posted.filter((m) => m.type === "toast").at(-1);
+    return toast?.type === "toast" && toast.message;
+  };
+  const summary = { id: "w1", name: "default", tabs: 1, active_tab: "t1", running: 0, created: "", updated: "" };
+  replies.push(({ model }) => {
+    store.apply({ type: "workspace_updated", workspace: { ...summary, folders: [{ path: "/src/app", name: "app", tabs: 1, active_tab: "t1", model }] } });
+    return { type: "ack" };
+  });
+  assert.equal(await run("/model workspace smart"), "New agents in this workspace use lora/smart");
+  assert.equal(await run("/model session"), "No model is set for new agents in this session");
+  replies.push(() => {
+    store.apply({ type: "workspace_updated", workspace: summary });
+    return { type: "ack" };
+  });
+  assert.equal(await run("/model workspace default"), "No model is set for new agents in this workspace");
+  assert.deepEqual(
+    sent.filter((c) => c.type !== "tab_activate"),
+    [
+      { type: "default_model", workspace: "w1", folder: "/src/app", model: "lora/smart" },
+      { type: "default_model", workspace: "w1", folder: "/src/app", model: null },
+    ],
+  );
+});
+
+test("the first tab of a daemon without sessions shows up", () => {
+  const { chat, store } = setup();
+  store.apply({ type: "snapshot", daemon: store.daemon, workspaces: [], workspace: null, pending: [], jobs: [], models: [], default_model: null });
+  assert.equal(chat.currentTab, null);
+  store.apply({ type: "workspace_created", workspace: { id: "w2", name: "default", tabs: 0, active_tab: null, running: 0, created: "", updated: "" } });
+  store.apply({ type: "tab_created", workspace: "w2", index: 0, tab: { id: "t2", name: "app", cwd: "/src/app", agents: [], active_agent: null, mode: "ask", options: {}, loaded: false, snapshots: [] } });
+  assert.equal(chat.currentTab, "t2");
+  assert.equal(store.current, "w2");
 });

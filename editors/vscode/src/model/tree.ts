@@ -1,8 +1,11 @@
-// The tree views as plain data: Workspaces → Tabs → Agents, Jobs and
-// Sessions. The vscode providers only map these nodes to TreeItems, so the
-// shape, labels, icons and context values are tested without VS Code.
+// The tree views as plain data: Sessions → workspaces → tabs → agents, Jobs
+// and Conversations. The vscode providers only map these nodes to TreeItems,
+// so the shape, labels, icons and context values are tested without VS Code.
+//
+// Names in the code follow the wire: a `workspace` is shown as a session, a
+// `folder` as a workspace and a `session` as a conversation.
 
-import type { JobView, SessionSummary, TabView, WorkspaceSummary } from "../protocol";
+import type { JobView, SessionSummary, TabView, WorkspaceSummary, WorkspaceView } from "../protocol";
 import { baseName, formatDuration, relativeTime, tildePath, truncate } from "./format";
 import { AgentState, DaemonStore, DisplayStatus, displayName } from "./store";
 
@@ -15,7 +18,7 @@ export interface TreeIcon {
 
 export interface TreeNode {
   id: string;
-  kind: "workspace" | "tab" | "agent" | "job" | "session" | "group" | "info";
+  kind: "workspace" | "folder" | "tab" | "agent" | "job" | "session" | "group" | "info";
   label: string;
   description?: string;
   tooltip?: string;
@@ -73,7 +76,7 @@ export function workspaceTree(store: DaemonStore, options: WorkspaceTreeOptions 
     (a, b) => Number(b.id === store.current) - Number(a.id === store.current) || String(b.updated).localeCompare(String(a.updated)),
   );
   if (!summaries.length) {
-    return [{ id: "info:empty", kind: "info", label: "No workspaces yet", description: "open a tab to start", ref: {} }];
+    return [{ id: "info:empty", kind: "info", label: "No sessions yet", description: "open a tab to start", ref: {} }];
   }
   return summaries.map((summary) => workspaceNode(store, summary, options));
 }
@@ -86,7 +89,7 @@ function workspaceNode(store: DaemonStore, summary: WorkspaceSummary, options: W
   if (current) parts.unshift("current");
   let children: TreeNode[];
   if (view) {
-    children = view.tabs.map((tab) => tabNode(store, summary.id, tab, view.active_tab === tab.id, options));
+    children = folderNodes(store, summary, view, options);
     if (!children.length) children = [{ id: `info:${summary.id}:none`, kind: "info", label: "No tabs", ref: { workspace: summary.id } }];
   } else {
     children = options.loading?.has(summary.id)
@@ -98,7 +101,7 @@ function workspaceNode(store: DaemonStore, summary: WorkspaceSummary, options: W
     kind: "workspace",
     label: summary.name,
     description: parts.join(" · "),
-    tooltip: `Workspace ${summary.name}\n${parts.join(" · ")}\nUpdated ${relativeTime(summary.updated)}`,
+    tooltip: [`Session ${summary.name}`, parts.join(" · "), summary.model ? `New agents use ${summary.model}` : null, `Updated ${relativeTime(summary.updated)}`].filter(Boolean).join("\n"),
     icon: { id: current ? "layers-active" : "layers" },
     contextValue: current ? "workspace.current" : "workspace",
     collapsed: !current,
@@ -107,21 +110,38 @@ function workspaceNode(store: DaemonStore, summary: WorkspaceSummary, options: W
   };
 }
 
+function folderNodes(store: DaemonStore, summary: WorkspaceSummary, view: WorkspaceView, options: WorkspaceTreeOptions): TreeNode[] {
+  const home = store.daemon?.user_home ?? null;
+  return [...new Set(view.tabs.map((tab) => tab.cwd))].map((cwd) => {
+    const model = summary.folders?.find((folder) => folder.path === cwd)?.model;
+    return {
+      id: `folder:${summary.id}:${cwd}`,
+      kind: "folder",
+      label: baseName(cwd),
+      description: tildePath(cwd, home),
+      tooltip: [`Workspace ${baseName(cwd)}`, cwd, model ? `New agents use ${model}` : null].filter(Boolean).join("\n"),
+      icon: { id: "folder" },
+      contextValue: "folder",
+      collapsed: false,
+      children: view.tabs.filter((tab) => tab.cwd === cwd).map((tab) => tabNode(store, summary.id, tab, view.active_tab === tab.id, options)),
+      ref: { workspace: summary.id, cwd },
+    };
+  });
+}
+
 function tabNode(store: DaemonStore, workspace: string, tab: TabView, active: boolean, options: WorkspaceTreeOptions): TreeNode {
   const status = store.tabStatus(tab);
   const top = tab.agents.map((id) => store.agents.get(id)).filter((a): a is AgentState => Boolean(a));
-  const home = store.daemon?.user_home ?? null;
-  const description = [tildePath(tab.cwd, home), tab.mode !== "ask" ? tab.mode : null].filter(Boolean).join(" · ");
   const inChat = options.chatTab === tab.id;
   return {
     id: `tab:${tab.id}`,
     kind: "tab",
     label: tab.name,
-    description,
-    tooltip: [`Tab ${tab.name}${inChat ? " (in the chat)" : ""}`, tab.cwd, `Mode: ${tab.mode}`, `${STATUS_TEXT[status]}`, active ? "Active tab of its workspace" : null]
+    description: tab.mode !== "ask" ? tab.mode : undefined,
+    tooltip: [`Tab ${tab.name}${inChat ? " (in the chat)" : ""}`, tab.cwd, `Mode: ${tab.mode}`, `${STATUS_TEXT[status]}`, active ? "Active tab of its session" : null]
       .filter(Boolean)
       .join("\n"),
-    icon: status === "idle" || status === "saved" ? { id: inChat ? "folder-opened" : "folder" } : STATUS_ICONS[status],
+    icon: status === "idle" || status === "saved" ? { id: inChat ? "comment-discussion" : "comment" } : STATUS_ICONS[status],
     contextValue: "tab",
     collapsed: false,
     children: top.length
@@ -150,7 +170,7 @@ export function agentNode(store: DaemonStore, agent: AgentState, options: Worksp
       agent.title && agent.title !== agent.label ? agent.title : null,
       `${STATUS_TEXT[status]}${agent.activity && running ? `: ${agent.activity}` : ""}`,
       agent.model ? `Model: ${agent.model}` : null,
-      agent.live ? null : "Saved session; prompting it resumes it",
+      agent.live ? null : "Saved conversation; prompting it resumes it",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -194,9 +214,9 @@ export function jobNodes(jobs: Iterable<JobView>, now = Date.now()): TreeNode[] 
   });
 }
 
-/** Sessions grouped by day: Today, Yesterday, This week, Older. */
+/** Conversations grouped by day: Today, Yesterday, This week, Older. */
 export function sessionNodes(sessions: SessionSummary[], now = new Date(), live: Set<string> = new Set()): TreeNode[] {
-  if (!sessions.length) return [{ id: "info:sessions", kind: "info", label: "No saved sessions", ref: {} }];
+  if (!sessions.length) return [{ id: "info:sessions", kind: "info", label: "No saved conversations", ref: {} }];
   const groups = new Map<string, TreeNode[]>();
   for (const session of sessions) {
     const group = dayGroup(session.updated, now);

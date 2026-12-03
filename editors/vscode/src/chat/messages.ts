@@ -72,7 +72,8 @@ export interface ChatState {
   connection: { state: ConnectionState; detail: string };
   banners: Banner[];
   tab: { id: string; name: string; cwd: string; mode: Mode; workspace: string } | null;
-  tabs: { id: string; name: string; cwd: string; workspace: string; status: DisplayStatus }[];
+  /** `place` is where a tab is: "session › workspace". */
+  tabs: { id: string; name: string; cwd: string; workspace: string; place: string; status: DisplayStatus }[];
   /** Agents of the tab: top-level ones, then subagents with a `parent`. */
   agents: AgentSummary[];
   /** The agent the chat shows; null means the next prompt starts a new one. */
@@ -113,6 +114,8 @@ export type ToWebview =
       error?: string;
       /** The approvals asked for and their answers, shown on the tool cards. */
       decisions?: DecisionRecord[];
+      /** Each message's place in the conversation's tree. */
+      entries?: number[];
     }
   | { type: "events"; agent: string; events: Envelope[] }
   | { type: "files"; id: number; files: { path: string; relative: string }[] }
@@ -142,6 +145,8 @@ export type FromWebview =
   | { type: "searchFiles"; id: number; query: string }
   | { type: "upload"; files: { name: string; type: string; data: string }[] }
   | { type: "approve"; request: string; decision: "allow" | "allow_session" | "deny" }
+  /** Whether a stopped response stays in the model's context. */
+  | { type: "keepStopped"; agent: string; entry?: number; keep: boolean }
   | { type: "openFile"; path: string; line?: number }
   | { type: "openAgent"; agent: string }
   | { type: "command"; command: string; args?: unknown[] }

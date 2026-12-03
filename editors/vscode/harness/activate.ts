@@ -369,16 +369,34 @@ async function main(): Promise<void> {
   const tree = treeViews.get("malac.workspaces")!;
   const roots = (await tree.provider.getChildren()) as unknown[];
   const items = roots.map((n) => tree.provider.getTreeItem(n) as { label: string; description: string });
-  check("the Workspaces tree lists workspaces", items.length > 0, items.map((i) => `${i.label} (${i.description})`).join("; "));
-  const tabs = (await tree.provider.getChildren(roots[0])) as unknown[];
-  check("the current workspace lists its tabs", tabs.length > 0, (tabs.map((n) => (tree.provider.getTreeItem(n) as { label: string }).label)).join(", "));
+  check("the Sessions tree lists sessions", items.length > 0, items.map((i) => `${i.label} (${i.description})`).join("; "));
+  const folders = (await tree.provider.getChildren(roots[0])) as unknown[];
+  const tabs = (await tree.provider.getChildren(folders[0])) as unknown[];
+  check("the current session's workspaces list their tabs", tabs.length > 0, (tabs.map((n) => (tree.provider.getTreeItem(n) as { label: string }).label)).join(", "));
   const sessions = treeViews.get("malac.sessions")!;
   const groups = (await sessions.provider.getChildren()) as unknown[];
-  check("the Sessions tree loads", groups.length > 0);
-  check("the sessions scope context key is set", contexts.get("malac.sessionsScope") === "folder");
+  check("the Conversations tree loads", groups.length > 0);
+  check("the conversations scope context key is set", contexts.get("malac.sessionsScope") === "folder");
   const status = statusItems[0];
   check("the status bar shows the pig and malac", String(status?.text).startsWith("$(malac-pig)") && String(status?.text).includes("malac"), String(status?.text));
   check("the status bar item is on the right and opens malac", status?.alignment === 2 && status?.command === "malac.open");
+
+  // The model of new agents, set for the session and cleared again.
+  const agentModel = () => (chatState() as unknown as { newModel: string | null }).newModel;
+  const setModel = async (label: string) => {
+    const done = commands.get("malac.sessionModel")!() as Promise<void>;
+    while (!livePicks.at(-1)?.visible) await new Promise((r) => setTimeout(r, 50));
+    livePicks.at(-1)!.accept(label);
+    await done;
+    await new Promise((r) => setTimeout(r, 300));
+    return agentModel();
+  };
+  const before = agentModel();
+  const other = (s as unknown as { models: string[] }).models.find((m) => m !== before);
+  if (other) {
+    check("a session's new agents get the model set for it", (await setModel(other)) === other, String(agentModel()));
+    check("clearing it goes back to the default", (await setModel("Automatic")) === before, String(agentModel()));
+  }
 
   // Editor tabs: each has its own chat, titled after its agent.
   await commands.get("malac.openInNewTab")!();

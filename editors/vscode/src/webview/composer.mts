@@ -198,8 +198,8 @@ export class Composer {
             ? running
               ? "Send a follow-up (queued until this turn ends)"
               : "Send a follow-up"
-            : "Send a message to continue this session";
-    const model = agent ? agent.model : (state.newModel ?? state.defaultModel ?? "");
+            : "Send a message to continue this conversation";
+    const model = agent ? agent.model : (state.newModel ?? "");
     const slash = model.indexOf("/");
     const [provider, name] = slash < 0 ? ["", model] : [model.slice(0, slash), model.slice(slash + 1)];
     setChildren(this.modelButton, h("span", { class: "model-name" }, name || "Model"), provider ? h("span", { class: "model-provider" }, provider) : null, icon("chevronDown", 12));
@@ -293,10 +293,10 @@ export class Composer {
   private modelItems(): MenuItem[] {
     const state = this.host.state();
     if (!state) return [];
-    const current = state.agent ? state.agent.model : (state.newModel ?? state.defaultModel);
+    const current = state.agent ? state.agent.model : state.newModel;
     // Under a heading per provider, so switching gateway is one glance.
     const groups = state.modelGroups ?? [{ provider: "", models: (state.models ?? []).map((spec) => ({ spec, name: spec })) }];
-    return groups.flatMap((group, g) =>
+    const models: MenuItem[] = groups.flatMap((group, g) =>
       group.models.map(({ spec, name }, i) => ({
         label: group.provider ? name : spec,
         title: spec === state.defaultModel ? `${spec} (default)` : spec,
@@ -307,6 +307,12 @@ export class Composer {
         onPick: () => this.host.post({ type: "setModel", model: spec }),
       })),
     );
+    if (!state.tab) return models;
+    return [
+      ...models,
+      { label: "New agents in this workspace…", separator: true, onPick: () => this.host.post({ type: "command", command: "malac.workspaceModel" }) },
+      { label: "New agents in this session…", onPick: () => this.host.post({ type: "command", command: "malac.sessionModel" }) },
+    ];
   }
 
   private modeItems(): MenuItem[] {

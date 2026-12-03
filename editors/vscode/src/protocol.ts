@@ -24,14 +24,31 @@ export interface DaemonStatus {
   user_home?: string | null;
 }
 
+/**
+ * What the user calls a session. Its workspaces are the folders its tabs are
+ * open on, and a conversation is an agent's transcript (`/api/sessions`).
+ */
 export interface WorkspaceSummary {
   id: string;
   name: string;
   tabs: number;
   active_tab: string | null;
   running: number;
+  /** Older daemons have none. */
+  folders?: FolderView[];
+  /** The model set for its new agents. */
+  model?: string;
   created: string;
   updated: string;
+}
+
+export interface FolderView {
+  path: string;
+  name: string;
+  tabs: number;
+  active_tab: string | null;
+  /** The model set for its new agents. */
+  model?: string;
 }
 
 export interface AgentView {
@@ -211,6 +228,20 @@ export type Block =
 export interface Message {
   role: "user" | "assistant";
   content: Block[];
+  /** Set on a response the user stopped: whether it stays in the model's context. */
+  stopped?: boolean;
+}
+
+/** A place a conversation can go back to (`GET /api/sessions/{id}/tree`). */
+export interface Point {
+  entry: number;
+  kind: "prompt" | "answer" | "stopped" | "compaction";
+  text: string;
+  /** The entry to continue after; null is the start. */
+  after: number | null;
+  parent: number | null;
+  /** On the branch in use. */
+  current: boolean;
 }
 
 /** An agent event: `agent`, `seq`, `at` and the event's own fields. */
