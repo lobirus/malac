@@ -2,7 +2,7 @@
   "name": "malac",
   "displayName": "malac",
   "description": "Multi-Agent Loop for Autonomous Coding: chat with malac agents, approve their tool calls and follow sessions, jobs and conversations from VS Code",
-  "version": "1.2.5",
+  "version": "1.3.0",
   "publisher": "lobirus",
   "license": "MIT",
   "icon": "icon.png",

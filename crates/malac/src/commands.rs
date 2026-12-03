@@ -46,6 +46,10 @@ pub enum SessionsAction {
         #[arg(long)]
         force: bool,
     },
+    /// `conversations show`, as it was called before 1.3. Without it the
+    /// words would be taken as a prompt.
+    #[command(hide = true)]
+    Show { id: String },
 }
 
 #[derive(Subcommand)]
@@ -115,6 +119,7 @@ pub async fn sessions(action: Option<SessionsAction>) -> Result<()> {
         SessionsAction::Delete { workspace, force } => {
             Command::WorkspaceDelete { workspace, force }
         }
+        SessionsAction::Show { id } => return show_session(&id, 0),
     };
     let file = client::ensure_daemon(&ServeArgs::default()).await?;
     let request = Request {
